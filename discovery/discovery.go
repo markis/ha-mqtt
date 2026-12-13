@@ -7,6 +7,9 @@
 package discovery
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"strings"
 )
@@ -39,6 +42,10 @@ const (
 // DefaultQoS is the QoS used for retained discovery and state messages.
 const DefaultQoS = 1
 
+// ErrMarshalPayload is returned when a payload carrying an Extra map cannot
+// be encoded.
+var ErrMarshalPayload = errors.New("failed to marshal discovery payload")
+
 // Payload is a Home Assistant MQTT discovery message, published retained to a
 // device's discovery config topic.
 type Payload struct {
@@ -51,14 +58,31 @@ type Payload struct {
 }
 
 // DeviceInfo represents the device information in HA discovery.
+//
+// Extra is merged into the marshaled object and takes precedence over the
+// typed fields, so an application can send a field this struct does not model
+// yet, for example a list of identifiers:
+//
+//	Extra: map[string]any{"identifiers": []string{"a", "b"}}
 type DeviceInfo struct {
-	Identifiers  string `json:"identifiers"`
-	Name         string `json:"name"`
-	Manufacturer string `json:"manufacturer,omitempty"`
-	Model        string `json:"model,omitempty"`
-	SWVersion    string `json:"sw_version,omitempty"`
-	SerialNumber string `json:"serial_number,omitempty"`
-	HWVersion    string `json:"hw_version,omitempty"`
+	Identifiers      string         `json:"identifiers"`
+	Name             string         `json:"name"`
+	Manufacturer     string         `json:"manufacturer,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	ModelID          string         `json:"model_id,omitempty"`
+	SWVersion        string         `json:"sw_version,omitempty"`
+	SerialNumber     string         `json:"serial_number,omitempty"`
+	HWVersion        string         `json:"hw_version,omitempty"`
+	ConfigurationURL string         `json:"configuration_url,omitempty"`
+	ViaDevice        string         `json:"via_device,omitempty"`
+	SuggestedArea    string         `json:"suggested_area,omitempty"`
+	Connections      [][]string     `json:"connections,omitempty"`
+	Extra            map[string]any `json:"-"`
+}
+
+// MarshalJSON merges Extra into the device block.
+func (d DeviceInfo) MarshalJSON() ([]byte, error) {
+	return marshalWithExtra(deviceInfoAlias(d), d.Extra)
 }
 
 // OriginInfo represents the origin information in HA discovery.
@@ -69,21 +93,76 @@ type OriginInfo struct {
 }
 
 // Component represents a single entity of a Home Assistant device.
+//
+// Extra is merged into the marshaled component and takes precedence over the
+// typed fields, so an application can send a field this struct does not model
+// yet.
 type Component struct {
-	Platform            string `json:"platform"`
-	Name                string `json:"name,omitempty"`
-	ValueTemplate       string `json:"value_template"`
-	UniqueID            string `json:"unique_id"`
-	JSONAttributesTopic string `json:"json_attributes_topic,omitempty"`
-	DeviceClass         string `json:"device_class,omitempty"`
-	StateClass          string `json:"state_class,omitempty"`
-	UnitOfMeasurement   string `json:"unit_of_measurement,omitempty"`
-	Icon                string `json:"icon,omitempty"`
-	ExpireAfter         int    `json:"expire_after,omitempty"`
-	ForceUpdate         bool   `json:"force_update,omitempty"`
+	Platform               string `json:"platform"`
+	Name                   string `json:"name,omitempty"`
+	ValueTemplate          string `json:"value_template"`
+	UniqueID               string `json:"unique_id"`
+	JSONAttributesTopic    string `json:"json_attributes_topic,omitempty"`
+	JSONAttributesTemplate string `json:"json_attributes_template,omitempty"`
+	DeviceClass            string `json:"device_class,omitempty"`
+	StateClass             string `json:"state_class,omitempty"`
+	UnitOfMeasurement      string `json:"unit_of_measurement,omitempty"`
+	Icon                   string `json:"icon,omitempty"`
+	EntityCategory         string `json:"entity_category,omitempty"`
+	// EnabledByDefault stays nil when unset: Home Assistant enables entities by
+	// default, so a plain bool could only turn that off for every entity.
+	EnabledByDefault *bool `json:"enabled_by_default,omitempty"`
+	// PayloadOn and PayloadOff replace the literal ON and OFF payloads a
+	// binary sensor matches.
+	PayloadOn  string `json:"payload_on,omitempty"`
+	PayloadOff string `json:"payload_off,omitempty"`
+	// CommandTopic lets Home Assistant send commands back to the device.
+	CommandTopic    string   `json:"command_topic,omitempty"`
+	Options         []string `json:"options,omitempty"`
+	DefaultEntityID string   `json:"default_entity_id,omitempty"`
+	ExpireAfter     int      `json:"expire_after,omitempty"`
+	ForceUpdate     bool     `json:"force_update,omitempty"`
 	// SuggestedDisplayPrecision suggests the number of decimals Home
 	// Assistant renders for numeric states.
-	SuggestedDisplayPrecision int `json:"suggested_display_precision,omitempty"`
+	SuggestedDisplayPrecision int            `json:"suggested_display_precision,omitempty"`
+	Extra                     map[string]any `json:"-"`
+}
+
+// MarshalJSON merges Extra into the component.
+func (c Component) MarshalJSON() ([]byte, error) {
+	return marshalWithExtra(componentAlias(c), c.Extra)
+}
+
+// deviceInfoAlias and componentAlias drop the custom marshaler to avoid
+// recursing through it; Extra itself is excluded from the JSON tags.
+type (
+	deviceInfoAlias DeviceInfo
+	componentAlias  Component
+)
+
+// marshalWithExtra marshals value and merges extra over its object form.
+func marshalWithExtra(value any, extra map[string]any) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMarshalPayload, err)
+	}
+
+	if len(extra) == 0 {
+		return data, nil
+	}
+
+	var merged map[string]any
+	if unmarshalErr := json.Unmarshal(data, &merged); unmarshalErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMarshalPayload, unmarshalErr)
+	}
+	maps.Copy(merged, extra)
+
+	data, err = json.Marshal(merged)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMarshalPayload, err)
+	}
+
+	return data, nil
 }
 
 // Entity describes one Home Assistant entity exposed for a device.
@@ -100,6 +179,11 @@ type Entity struct {
 	StateClass  string
 	Unit        string
 	Icon        string
+	// EntityCategory groups the entity in Home Assistant's interface, for
+	// example "diagnostic" or "config".
+	EntityCategory string
+	// EnabledByDefault leaves Home Assistant's default (enabled) when nil.
+	EnabledByDefault *bool
 	// DisplayPrecision suggests the number of rendered decimals.
 	DisplayPrecision int
 }
@@ -236,7 +320,8 @@ func (b *Builder) WithQoS(qos int) *Builder {
 // each component before it is stored, so callers can apply per-device
 // settings such as expire_after, force_update or an icon; it may be nil.
 func (b *Builder) AddEntities(entities []Entity, override func(objectID string, component *Component)) *Builder {
-	for _, entity := range entities {
+	for index := range entities {
+		entity := &entities[index]
 		component := Component{
 			Platform:                  entity.Platform,
 			Name:                      entity.Name,
@@ -246,6 +331,8 @@ func (b *Builder) AddEntities(entities []Entity, override func(objectID string, 
 			StateClass:                entity.StateClass,
 			UnitOfMeasurement:         entity.Unit,
 			Icon:                      entity.Icon,
+			EntityCategory:            entity.EntityCategory,
+			EnabledByDefault:          entity.EnabledByDefault,
 			SuggestedDisplayPrecision: entity.DisplayPrecision,
 		}
 		if override != nil {

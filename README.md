@@ -98,6 +98,14 @@ payload := discovery.NewBuilder(device.Address).
 	Build()
 ```
 
+`Component` and `DeviceInfo` model the common entity and device fields.
+Anything newer can be sent through `Component.Extra` or `DeviceInfo.Extra`:
+both maps are merged into the marshaled object and take precedence over the
+typed fields, so an application is not blocked on a library release.
+
+Device-based discovery (`homeassistant/device/<id>/config`) requires Home
+Assistant 2024.11 or later.
+
 The bridge owns the availability contract, so the application only publishes
 data:
 

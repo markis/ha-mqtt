@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -26,6 +27,10 @@ type fakePahoClient struct {
 	connected bool
 	// publishCalls counts messages handed to Paho.
 	publishCalls int
+	// subscribeErr and unsubscribeErr make the corresponding call fail like a
+	// broker timeout does, without registering or removing a route.
+	subscribeErr   error
+	unsubscribeErr error
 }
 
 func newFakePahoClient() *fakePahoClient {
@@ -52,6 +57,10 @@ func (f *fakePahoClient) Publish(string, byte, bool, any) mqtt.Token {
 }
 
 func (f *fakePahoClient) Subscribe(topic string, _ byte, callback mqtt.MessageHandler) mqtt.Token {
+	if f.subscribeErr != nil {
+		return fakeToken{completed: true, err: f.subscribeErr}
+	}
+
 	f.callbacks[topic] = callback
 
 	return fakeToken{completed: true}
@@ -62,6 +71,10 @@ func (f *fakePahoClient) SubscribeMultiple(map[string]byte, mqtt.MessageHandler)
 }
 
 func (f *fakePahoClient) Unsubscribe(topics ...string) mqtt.Token {
+	if f.unsubscribeErr != nil {
+		return fakeToken{completed: true, err: f.unsubscribeErr}
+	}
+
 	for _, topic := range topics {
 		delete(f.callbacks, topic)
 	}
@@ -93,10 +106,10 @@ func (f fakeMessage) Ack()              {}
 // newTestClient returns a PahoClient backed by fakePahoClient.
 func newTestClient(fake *fakePahoClient) *PahoClient {
 	return &PahoClient{
-		client:          fake,
-		config:          ClientConfig{RequestTimeout: DefaultRequestTimeout},
-		logger:          slog.New(slog.DiscardHandler),
-		messageHandlers: make(map[string]MessageHandler),
+		client:        fake,
+		config:        ClientConfig{RequestTimeout: DefaultRequestTimeout},
+		logger:        slog.New(slog.DiscardHandler),
+		subscriptions: make(map[string]struct{}),
 	}
 }
 
@@ -150,6 +163,52 @@ func TestUnsubscribeStopsDelivery(t *testing.T) {
 	callback(nil, fakeMessage{topic: testConcreteTopic})
 	if calls != 0 {
 		t.Errorf("handler called %d times after Unsubscribe(), want 0", calls)
+	}
+}
+
+func TestSubscribeFailureLeavesNoActiveFilter(t *testing.T) {
+	fake := newFakePahoClient()
+	fake.subscribeErr = errBrokerRefused
+	client := newTestClient(fake)
+
+	err := client.Subscribe(testWildcardFilter, 1, func(string, []byte) {})
+	if !errors.Is(err, errBrokerRefused) {
+		t.Fatalf("Subscribe() error = %v, want %v", err, errBrokerRefused)
+	}
+
+	client.subscriptionsMux.RLock()
+	_, active := client.subscriptions[testWildcardFilter]
+	client.subscriptionsMux.RUnlock()
+
+	if active {
+		t.Error("failed Subscribe() left the filter active")
+	}
+	if _, ok := fake.callbacks[testWildcardFilter]; ok {
+		t.Error("failed Subscribe() left a Paho callback registered")
+	}
+}
+
+func TestUnsubscribeFailureKeepsDelivery(t *testing.T) {
+	fake := newFakePahoClient()
+	client := newTestClient(fake)
+
+	calls := 0
+	if err := client.Subscribe(testWildcardFilter, 0, func(string, []byte) { calls++ }); err != nil {
+		t.Fatalf("Subscribe() failed: %v", err)
+	}
+
+	fake.unsubscribeErr = errBrokerRefused
+
+	err := client.Unsubscribe(testWildcardFilter)
+	if !errors.Is(err, errBrokerRefused) {
+		t.Fatalf("Unsubscribe() error = %v, want %v", err, errBrokerRefused)
+	}
+
+	// The broker still delivers on the subscription, so the handler must stay
+	// reachable instead of silently dropping those messages.
+	fake.callbacks[testWildcardFilter](nil, fakeMessage{topic: testConcreteTopic})
+	if calls != 1 {
+		t.Errorf("handler called %d times after a failed Unsubscribe(), want 1", calls)
 	}
 }
 

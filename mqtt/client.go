@@ -23,6 +23,25 @@ import (
 // DefaultRequestTimeout is the default bound on Publish, Subscribe, and Unsubscribe waits.
 const DefaultRequestTimeout = 10 * time.Second
 
+// Default ports for plaintext and TLS MQTT brokers.
+const (
+	DefaultPort    = 1883
+	DefaultTLSPort = 8883
+)
+
+var (
+	// ErrNilConfig is returned when NewClient is called without a config.
+	ErrNilConfig = errors.New("mqtt client config must not be nil")
+	// ErrHostRequired is returned when the broker host is empty.
+	ErrHostRequired = errors.New("mqtt broker host must be specified")
+	// ErrInvalidPort is returned when the broker port is outside 1-65535.
+	ErrInvalidPort = errors.New("mqtt broker port out of range")
+	// ErrIncompleteTLSKeyPair is returned when only one of the client
+	// certificate and key is configured, which would silently degrade mutual
+	// TLS to server-only TLS.
+	ErrIncompleteTLSKeyPair = errors.New("mqtt client certificate and key must both be set")
+)
+
 var (
 	// ErrParseCACertificate is returned when the configured CA certificate
 	// file does not contain any PEM-encoded certificate.
@@ -52,33 +71,27 @@ type PahoClient struct {
 	messageHandlersMux sync.RWMutex
 }
 
-// NewClient creates a new MQTT client.
-func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
+// NewClient creates a new MQTT client. The config is copied before defaults
+// are applied, so the caller's struct is never mutated.
+func NewClient(config *ClientConfig, logger *slog.Logger) (*PahoClient, error) {
+	cfg, err := normalizeConfig(config)
+	if err != nil {
+		return nil, err
+	}
+
 	if logger == nil {
 		logger = slog.Default()
 	}
 
-	// Apply defaults before copying into the struct; the struct copy is what
-	// the client's methods read, so late defaults would never take effect.
-	if config.KeepAlive == 0 {
-		config.KeepAlive = 60 * time.Second
-	}
-	if config.ConnectTimeout == 0 {
-		config.ConnectTimeout = 10 * time.Second
-	}
-	if config.RequestTimeout == 0 {
-		config.RequestTimeout = DefaultRequestTimeout
-	}
-
 	client := &PahoClient{
-		config:          *config,
+		config:          cfg,
 		logger:          logger,
 		messageHandlers: make(map[string]MessageHandler),
 	}
 
 	// Configure TLS if enabled
 	var tlsConfig *tls.Config
-	if config.TLSEnabled {
+	if cfg.TLSEnabled {
 		var err error
 		tlsConfig, err = client.configureTLS()
 		if err != nil {
@@ -90,16 +103,16 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 	// brokers in the order they are added, so a plaintext URL registered ahead
 	// of the TLS URL would make an encrypted connection start in the clear.
 	opts := mqtt.NewClientOptions()
-	opts.AddBroker(brokerURL(config))
-	opts.SetClientID(config.ClientID)
+	opts.AddBroker(brokerURL(&cfg))
+	opts.SetClientID(cfg.ClientID)
 
-	if config.Username != "" {
-		opts.SetUsername(config.Username)
-		opts.SetPassword(config.Password)
+	if cfg.Username != "" {
+		opts.SetUsername(cfg.Username)
+		opts.SetPassword(cfg.Password)
 	}
 
-	opts.SetKeepAlive(config.KeepAlive)
-	opts.SetConnectTimeout(config.ConnectTimeout)
+	opts.SetKeepAlive(cfg.KeepAlive)
+	opts.SetConnectTimeout(cfg.ConnectTimeout)
 	opts.SetAutoReconnect(true)
 	opts.SetDefaultPublishHandler(client.defaultMessageHandler)
 
@@ -108,8 +121,8 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 	}
 
 	// Set Last Will and Testament
-	if config.WillTopic != "" {
-		opts.SetWill(config.WillTopic, config.WillPayload, config.WillQoS, config.WillRetain)
+	if cfg.WillTopic != "" {
+		opts.SetWill(cfg.WillTopic, cfg.WillPayload, cfg.WillQoS, cfg.WillRetain)
 	}
 
 	// Set connection handlers
@@ -118,6 +131,44 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 
 	client.client = mqtt.NewClient(opts)
 	return client, nil
+}
+
+// normalizeConfig copies config, fills its defaults and validates it, so
+// NewClient never mutates the caller's struct.
+func normalizeConfig(config *ClientConfig) (ClientConfig, error) {
+	if config == nil {
+		return ClientConfig{}, ErrNilConfig
+	}
+
+	cfg := *config
+
+	if cfg.KeepAlive == 0 {
+		cfg.KeepAlive = 60 * time.Second
+	}
+	if cfg.ConnectTimeout == 0 {
+		cfg.ConnectTimeout = 10 * time.Second
+	}
+	if cfg.RequestTimeout == 0 {
+		cfg.RequestTimeout = DefaultRequestTimeout
+	}
+	if cfg.Port == 0 {
+		cfg.Port = DefaultPort
+		if cfg.TLSEnabled {
+			cfg.Port = DefaultTLSPort
+		}
+	}
+
+	if cfg.Host == "" {
+		return ClientConfig{}, ErrHostRequired
+	}
+	if cfg.Port < 1 || cfg.Port > 65535 {
+		return ClientConfig{}, fmt.Errorf("%w: %d", ErrInvalidPort, cfg.Port)
+	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return ClientConfig{}, ErrIncompleteTLSKeyPair
+	}
+
+	return cfg, nil
 }
 
 // brokerURL returns the broker address with the scheme that matches the

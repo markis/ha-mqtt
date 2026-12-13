@@ -28,13 +28,23 @@ func TestNormalizeID(t *testing.T) {
 		{name: "mac address", input: "AA:BB:CC:DD:EE:FF", want: normalizedID},
 		{name: "already normalized", input: normalizedID, want: normalizedID},
 		{name: "numeric meter id", input: "12345678", want: "12345678"},
+		{name: "topic-unsafe characters", input: "AA:BB/cc dd+#", want: "aa_bb_cc_dd__"},
+		{name: "dots and spaces", input: "Kitchen Sensor 1.2", want: "kitchen_sensor_1_2"},
+		{name: "unicode", input: "sensor-Ünit", want: "sensor-_nit"},
 		{name: "empty", input: "", want: ""},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := NormalizeID(test.input); got != test.want {
+			got := NormalizeID(test.input)
+			if got != test.want {
 				t.Errorf("NormalizeID(%q) = %q, want %q", test.input, got, test.want)
+			}
+
+			// Already-normalized IDs must survive a second pass unchanged;
+			// every topic and unique-ID helper normalizes its arguments.
+			if again := NormalizeID(got); again != got {
+				t.Errorf("NormalizeID(%q) = %q, want idempotent %q", got, again, got)
 			}
 		})
 	}
@@ -55,6 +65,11 @@ func TestTopics(t *testing.T) {
 			name: "state",
 			got:  StateTopic(testBaseTopic, testDeviceID),
 			want: "csi/aa_bb_cc_dd_ee_ff/state",
+		},
+		{
+			name: "state with topic-unsafe device id",
+			got:  StateTopic(testBaseTopic, "AA:BB/cc dd+#"),
+			want: "csi/aa_bb_cc_dd__/state",
 		},
 		{
 			name: "attributes",

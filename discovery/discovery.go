@@ -127,17 +127,35 @@ func (s StatePayload) TopLevel() map[string]any {
 	return payload
 }
 
-// NormalizeID converts a device address into a topic-safe identifier:
-// lowercase with colons replaced by underscores, so "AA:BB:CC:DD:EE:FF"
-// becomes "aa_bb_cc_dd_ee_ff". Numeric meter IDs pass through unchanged.
+// NormalizeID converts a device address into a topic-safe identifier: it is
+// lowercased and every character outside [a-z0-9_-] is replaced by "_", so
+// "AA:BB:CC:DD:EE:FF" becomes "aa_bb_cc_dd_ee_ff". The output is safe as an
+// MQTT topic level and as a Home Assistant object ID, and passing it again is
+// idempotent.
+//
+// An empty input stays empty; callers are responsible for rejecting a device
+// without an identifier.
 func NormalizeID(address string) string {
-	return strings.ReplaceAll(strings.ToLower(address), ":", "_")
+	var builder strings.Builder
+	builder.Grow(len(address))
+
+	for _, char := range strings.ToLower(address) {
+		switch {
+		case char >= 'a' && char <= 'z', char >= '0' && char <= '9', char == '_', char == '-':
+			builder.WriteRune(char)
+		default:
+			builder.WriteByte('_')
+		}
+	}
+
+	return builder.String()
 }
 
 // ComponentKey returns the components map key, and unique ID prefix, for an
-// object of a device.
+// object of a device. Both IDs are normalized the same way as the topic
+// helpers, so the key is valid as a Home Assistant object ID.
 func ComponentKey(deviceID, objectID string) string {
-	return NormalizeID(deviceID) + "_" + objectID
+	return NormalizeID(deviceID) + "_" + NormalizeID(objectID)
 }
 
 // ValueTemplate returns the state topic template that reads a field from the

@@ -131,6 +131,13 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (*PahoClient, error) {
 	opts.SetMaxReconnectInterval(cfg.MaxReconnectInterval)
 	opts.SetConnectRetry(cfg.ConnectRetry)
 	opts.SetConnectRetryInterval(cfg.ConnectRetryInterval)
+	// Handlers are allowed to publish, which blocks on the broker
+	// acknowledgement. With ordered delivery Paho runs them on its router
+	// goroutine, so a publish from a handler stalls every other inbound
+	// message (and its own PUBACK) until RequestTimeout. Disable ordering so
+	// each message is dispatched on its own goroutine; MessageHandler is
+	// documented as concurrent for that reason.
+	opts.SetOrderMatters(false)
 	opts.SetDefaultPublishHandler(client.defaultMessageHandler)
 
 	if tlsConfig != nil {

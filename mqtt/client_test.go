@@ -240,6 +240,52 @@ func TestPublishSucceedsWhenConnected(t *testing.T) {
 	}
 }
 
+func TestPublishRejectsInvalidQoS(t *testing.T) {
+	client, err := NewClient(&ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	client.client = broker
+
+	for _, qos := range []byte{3, 42, 255} {
+		err := client.Publish(testConcreteTopic, "value", qos, false)
+		if !errors.Is(err, ErrInvalidQoS) {
+			t.Errorf("Publish(qos=%d) error = %v, want %v", qos, err, ErrInvalidQoS)
+		}
+	}
+
+	if broker.publishCalls != 0 {
+		t.Errorf("Paho Publish calls = %d, want 0 for invalid QoS levels", broker.publishCalls)
+	}
+}
+
+func TestSubscribeRejectsInvalidQoS(t *testing.T) {
+	client, err := NewClient(&ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	client.client = broker
+
+	err = client.Subscribe(testWildcardFilter, 3, func(string, []byte) {})
+	if !errors.Is(err, ErrInvalidQoS) {
+		t.Fatalf("Subscribe() error = %v, want %v", err, ErrInvalidQoS)
+	}
+	if _, ok := broker.callbacks[testWildcardFilter]; ok {
+		t.Error("Subscribe() registered a route for an invalid QoS")
+	}
+
+	client.subscriptionsMux.RLock()
+	_, active := client.subscriptions[testWildcardFilter]
+	client.subscriptionsMux.RUnlock()
+	if active {
+		t.Error("Subscribe() left the filter active for an invalid QoS")
+	}
+}
+
 func TestConnectionHandlersAreConcurrencySafe(t *testing.T) {
 	// Paho invokes the wrapped handlers from its own goroutines while the
 	// application installs replacements. Run both concurrently: this test is

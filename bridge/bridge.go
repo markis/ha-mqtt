@@ -44,8 +44,9 @@ var (
 	// ErrNoClient is returned by Start when the Bridge was built without an
 	// MQTT client.
 	ErrNoClient = errors.New("bridge has no MQTT client")
-	// ErrInvalidQoS is returned when Options.QoS is not 0, 1 or 2.
-	ErrInvalidQoS = errors.New("invalid MQTT QoS")
+	// ErrInvalidQoS is returned when Options.QoS is not 0, 1 or 2. It is the
+	// same error the mqtt client returns, so errors.Is matches either.
+	ErrInvalidQoS = mqtt.ErrInvalidQoS
 )
 
 // Options configures a Bridge.

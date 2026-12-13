@@ -202,7 +202,7 @@ func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) e
 	return nil
 }
 
-// Subscribe subscribes to a topic with a message handler.
+// Subscribe subscribes to a topic filter with a message handler.
 func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) error {
 	c.messageHandlersMux.Lock()
 	c.messageHandlers[topic] = handler
@@ -210,14 +210,11 @@ func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) e
 
 	c.logger.Debug("Subscribing to MQTT topic", "topic", topic, "qos", qos)
 
+	// Paho routes each message to the callback registered for the filter that
+	// matched it, so dispatch must key on the filter: msg.Topic() is the
+	// concrete published topic and never equals a wildcard filter.
 	token := c.client.Subscribe(topic, qos, func(_ mqtt.Client, msg mqtt.Message) {
-		c.messageHandlersMux.RLock()
-		h, exists := c.messageHandlers[msg.Topic()]
-		c.messageHandlersMux.RUnlock()
-
-		if exists && h != nil {
-			h(msg.Topic(), msg.Payload())
-		}
+		c.dispatch(topic, msg)
 	})
 
 	if err := waitForBroker(token, c.config.RequestTimeout); err != nil {
@@ -301,6 +298,19 @@ func (c *PahoClient) onConnectionLostHandler(_ mqtt.Client, err error) {
 	c.logger.Warn("MQTT connection lost", "error", err)
 	if c.onConnectionLost != nil {
 		c.onConnectionLost(err)
+	}
+}
+
+// dispatch invokes the handler registered for the subscription filter that
+// matched msg. The handler receives the concrete topic msg was published to,
+// which differs from the filter for wildcard subscriptions.
+func (c *PahoClient) dispatch(filter string, msg mqtt.Message) {
+	c.messageHandlersMux.RLock()
+	handler, exists := c.messageHandlers[filter]
+	c.messageHandlersMux.RUnlock()
+
+	if exists && handler != nil {
+		handler(msg.Topic(), msg.Payload())
 	}
 }
 

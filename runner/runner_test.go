@@ -89,6 +89,13 @@ func (f *fakeSource[M]) counts() (int, int) {
 	return f.starts, f.stops
 }
 
+// setStartErr changes what the next Start returns.
+func (f *fakeSource[M]) setStartErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startErr = err
+}
+
 // markStopped simulates a decoder that stopped on its own, as it does before
 // signaling the done channel.
 func (f *fakeSource[M]) markStopped() {
@@ -510,7 +517,7 @@ func TestShutdownCancelsRun(t *testing.T) {
 	})
 
 	returned := make(chan error, 1)
-	go func() { returned <- runner.Run() }()
+	go func() { returned <- runner.Run(t.Context()) }()
 
 	waitUntil(t, func() bool {
 		starts, _ := source.counts()
@@ -546,7 +553,7 @@ func TestShutdownBeforeRunDoesNotStartSource(t *testing.T) {
 
 	runner.Shutdown()
 
-	if err := runner.Run(); err != nil {
+	if err := runner.Run(t.Context()); err != nil {
 		t.Fatalf("Run() error = %v, want nil", err)
 	}
 
@@ -564,9 +571,84 @@ func TestRunReturnsStartError(t *testing.T) {
 		OnStart:       func() error { return startErr },
 	})
 
-	err := runner.Run()
+	err := runner.Run(t.Context())
 	if !errors.Is(err, startErr) {
 		t.Fatalf("Run() error = %v, want %v", err, startErr)
+	}
+}
+
+func TestRunStopsOnContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.Run(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	cancel()
+
+	if err := waitFor(t, returned); err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+
+	if _, stops := source.counts(); stops != 1 {
+		t.Errorf("stops = %d, want 1", stops)
+	}
+}
+
+func TestRunCallsShutdownWhenOnStartFails(t *testing.T) {
+	// A partially started bridge must be cleaned up even when OnStart fails.
+	shutdowns := 0
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        newFakeSource[int](),
+		HandleMessage: func(int) error { return nil },
+		OnStart:       func() error { return errMQTTDown },
+		OnShutdown:    func() { shutdowns++ },
+	})
+
+	err := runner.Run(t.Context())
+	if !errors.Is(err, errMQTTDown) {
+		t.Fatalf("Run() error = %v, want %v", err, errMQTTDown)
+	}
+	if shutdowns != 1 {
+		t.Errorf("OnShutdown ran %d times after a failed OnStart, want 1", shutdowns)
+	}
+}
+
+func TestRunLoopReturnsWhenSourceCannotRestart(t *testing.T) {
+	ctx := t.Context()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.runLoop(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	// The first start succeeded; the source now fails to come back.
+	source.setStartErr(errNoAdapter)
+	source.errChan <- errDecoderFailed
+
+	if err := waitFor(t, returned); !errors.Is(err, errNoAdapter) {
+		t.Fatalf("runLoop() error = %v, want %v", err, errNoAdapter)
 	}
 }
 

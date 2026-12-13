@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -45,6 +44,13 @@ type Source[M any] interface {
 	// called again after every restart and sleep cycle, because those recreate
 	// them.
 	Channels() (<-chan M, <-chan error, <-chan struct{})
+}
+
+// DeviceAcquisitionNotifier is an optional Source extension: a source that
+// implements it has the runner's health-check callback registered through
+// SetOnDeviceAcquired. Sources without it still run, they just do not refresh
+// the heartbeat on acquisition.
+type DeviceAcquisitionNotifier interface {
 	// SetOnDeviceAcquired registers a callback invoked after every successful
 	// device (re-)acquisition.
 	SetOnDeviceAcquired(fn func())
@@ -64,8 +70,9 @@ type Options[M any] struct {
 	// not stop the runner, because one malformed update must not take the
 	// bridge offline.
 	HandleMessage func(M) error
-	// OnStart runs before the first source start, once signal handling is
-	// installed. Its error aborts Run; typically it connects the MQTT bridge.
+	// OnStart runs before the first source start. Its error aborts Run, after
+	// the shutdown hook has cleaned up any partial start; typically it
+	// connects the MQTT bridge.
 	OnStart func() error
 	// OnShutdown runs once when the runner shuts down, before the source is
 	// stopped. Typically it publishes offline availability and disconnects.
@@ -117,21 +124,30 @@ func New[M any](opts Options[M]) (*Runner[M], error) {
 	}
 
 	healthCheck := opts.HealthCheck
-	opts.Source.SetOnDeviceAcquired(func() {
-		if err := healthCheck.Touch(); err != nil {
-			logger.Warn("Failed to write health check after device acquisition", "error", err)
-		}
-	})
+	if notifier, ok := opts.Source.(DeviceAcquisitionNotifier); ok {
+		notifier.SetOnDeviceAcquired(func() {
+			if err := healthCheck.Touch(); err != nil {
+				logger.Warn("Failed to write health check after device acquisition", "error", err)
+			}
+		})
+	}
 
 	return &Runner[M]{opts: opts, logger: logger}, nil
 }
 
-// Run starts the application and blocks until a signal arrives. It returns
-// the source's fatal startup error, or nil after a clean shutdown.
-func (r *Runner[M]) Run() error {
+// Run starts the application and blocks until ctx is canceled, then runs the
+// shutdown sequence and returns. A source that fails to start or to restart is
+// returned as an error, so the process can exit and its supervisor can restart
+// it; a clean shutdown returns nil.
+//
+// Run installs no signal handlers, so an application can run two runners, add
+// its own shutdown trigger or drive a test without sending real signals. Use
+// RunWithSignals for the common case of a process that stops on SIGINT or
+// SIGTERM.
+func (r *Runner[M]) Run(ctx context.Context) error {
 	r.logger.Info("Starting "+r.opts.Name, "version", r.opts.Version)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	if !r.installCancel(cancel) {
@@ -140,7 +156,9 @@ func (r *Runner[M]) Run() error {
 		return nil
 	}
 
-	r.setupSignalHandling(ctx, cancel)
+	// Defer before OnStart: a failed start can leave a partially connected
+	// bridge behind, and the shutdown hook is what releases those resources.
+	defer r.Shutdown()
 
 	if r.opts.OnStart != nil {
 		if err := r.opts.OnStart(); err != nil {
@@ -148,9 +166,16 @@ func (r *Runner[M]) Run() error {
 		}
 	}
 
-	defer r.Shutdown()
+	return r.runLoop(runCtx)
+}
 
-	return r.runLoop(ctx)
+// RunWithSignals runs the application until SIGINT or SIGTERM arrives. It is a
+// convenience wrapper around Run for applications that own the process.
+func (r *Runner[M]) RunWithSignals() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	return r.Run(ctx)
 }
 
 // installCancel stores the run context's cancel function and reports whether
@@ -194,23 +219,6 @@ func (r *Runner[M]) Shutdown() {
 	})
 }
 
-// setupSignalHandling cancels the run context on SIGINT or SIGTERM.
-func (r *Runner[M]) setupSignalHandling(ctx context.Context, cancel context.CancelFunc) {
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	go func() {
-		defer signal.Stop(sigChan)
-
-		select {
-		case sig := <-sigChan:
-			r.logger.Info("Received signal", "signal", sig)
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-}
-
 // runLoop blocks on the source channels instead of polling, which keeps idle
 // CPU usage flat.
 func (r *Runner[M]) runLoop(ctx context.Context) error {
@@ -235,22 +243,28 @@ func (r *Runner[M]) runLoop(ctx context.Context) error {
 				continue
 			}
 			r.handleMessage(msg)
-		case err, ok := <-errChan:
+		case sourceErr, ok := <-errChan:
 			if !ok {
 				errChan = nil
 				continue
 			}
-			r.handleSourceError(ctx, err)
+			if err := r.handleSourceError(ctx, sourceErr); err != nil {
+				return err
+			}
 			msgChan, errChan, doneChan = r.sourceChannels()
 		case _, ok := <-doneChan:
 			if !ok {
 				doneChan = nil
 				continue
 			}
-			r.handleSourceStopped(ctx)
+			if err := r.handleSourceStopped(ctx); err != nil {
+				return err
+			}
 			msgChan, errChan, doneChan = r.sourceChannels()
 		case <-ticker.C:
-			r.handlePeriodicCheck(ctx)
+			if err := r.handlePeriodicCheck(ctx); err != nil {
+				return err
+			}
 			msgChan, errChan, doneChan = r.sourceChannels()
 		}
 	}
@@ -276,56 +290,52 @@ func (r *Runner[M]) handleMessage(msg M) {
 	}
 }
 
-// handleSourceError restarts the source after a fatal error.
-func (r *Runner[M]) handleSourceError(ctx context.Context, err error) {
+// handleSourceError restarts the source after a fatal error. A source that
+// cannot be restarted is fatal, like a failed startup, so the process exits and
+// its supervisor can restart it.
+func (r *Runner[M]) handleSourceError(ctx context.Context, err error) error {
 	r.logger.Error("Source error", "error", err)
 
 	if stopErr := r.opts.Source.Stop(); stopErr != nil {
 		r.logger.Debug("Error stopping source", "error", stopErr)
 	}
 
-	if restartErr := r.ensureRunning(ctx); restartErr != nil {
-		r.logger.Error("Failed to restart source", "error", restartErr)
-	}
+	return r.ensureRunning(ctx)
 }
 
 // handleSourceStopped restarts the source unless the stop was the expected
 // one at the beginning of sleep mode.
-func (r *Runner[M]) handleSourceStopped(ctx context.Context) {
+func (r *Runner[M]) handleSourceStopped(ctx context.Context) error {
 	if r.shouldSleep() {
-		return // Expected stop for sleep mode
+		return nil // Expected stop for sleep mode
 	}
 
 	r.logger.Warn("Source stopped unexpectedly, restarting...")
 
-	if err := r.ensureRunning(ctx); err != nil {
-		r.logger.Error("Failed to restart source", "error", err)
-	}
+	return r.ensureRunning(ctx)
 }
 
 // handlePeriodicCheck runs sleep mode and the health check.
-func (r *Runner[M]) handlePeriodicCheck(ctx context.Context) {
+func (r *Runner[M]) handlePeriodicCheck(ctx context.Context) error {
 	if isDone(ctx) {
 		// A tick can race with cancellation in the caller's select; shutting
 		// down must not stop the source a second time by entering sleep again.
-		return
+		return nil
 	}
 
 	if r.shouldSleep() {
 		if err := r.enterSleepMode(ctx); err != nil {
-			r.logger.Error("Error during sleep mode", "error", err)
+			return fmt.Errorf("sleep mode failed: %w", err)
 		}
-		if err := r.ensureRunning(ctx); err != nil {
-			r.logger.Error("Failed to restart source after sleep", "error", err)
-		}
-		return
+
+		return r.ensureRunning(ctx)
 	}
 
 	if !r.opts.Source.IsRunning() {
-		if err := r.ensureRunning(ctx); err != nil {
-			r.logger.Error("Failed to ensure source running", "error", err)
-		}
+		return r.ensureRunning(ctx)
 	}
+
+	return nil
 }
 
 // ensureRunning starts the source when it is not running. A canceled context

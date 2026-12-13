@@ -52,7 +52,7 @@ func Load(path string, target any) error {
 
 	data, err := os.ReadFile(cleanPath)
 	if err != nil {
-		return errors.Join(ErrFileRead, err)
+		return fmt.Errorf("%w: %w", ErrFileRead, err)
 	}
 
 	if defaultsErr := defaults.Set(target); defaultsErr != nil {
@@ -62,13 +62,13 @@ func Load(path string, target any) error {
 	ext := strings.ToLower(filepath.Ext(cleanPath))
 
 	switch ext {
-	case ".json", ".js":
+	case ".json":
 		if err := json.Unmarshal(data, target); err != nil {
-			return errors.Join(ErrJSONFormat, err)
+			return fmt.Errorf("%w: %w", ErrJSONFormat, err)
 		}
 	case ".yaml", ".yml":
 		if err := yaml.Unmarshal(data, target); err != nil {
-			return errors.Join(ErrYAMLFormat, err)
+			return fmt.Errorf("%w: %w", ErrYAMLFormat, err)
 		}
 	default:
 		return fmt.Errorf("%w: %s", ErrUnsupportedFormat, ext)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -152,11 +153,17 @@ func TestLoadJSONAppliesNestedDefaults(t *testing.T) {
 }
 
 func TestLoadRejectsUnsupportedFormat(t *testing.T) {
-	path := writeConfig(t, "config.toml", "")
+	// ".js" is a JavaScript source file, not a JSON config; treating it as
+	// JSON silently accepted a format the loader does not support.
+	for _, name := range []string{"config.toml", "config.js"} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, name, "")
 
-	err := Load(path, &testConfig{})
-	if !errors.Is(err, ErrUnsupportedFormat) {
-		t.Fatalf("Load() error = %v, want %v", err, ErrUnsupportedFormat)
+			err := Load(path, &testConfig{})
+			if !errors.Is(err, ErrUnsupportedFormat) {
+				t.Fatalf("Load() error = %v, want %v", err, ErrUnsupportedFormat)
+			}
+		})
 	}
 }
 
@@ -334,10 +341,15 @@ func TestValidateVerbosity(t *testing.T) {
 }
 
 func TestGetMQTTFromSupervisor(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		}
+		if contentType := r.Header.Get("Content-Type"); contentType != "" {
+			t.Errorf("GET request Content-Type = %q, want none", contentType)
 		}
 		body := fmt.Sprintf(`{"data":{"host":%q,"port":1883,"username":%q,"password":%q,"ssl":true}}`,
 			testHost, testUser, testPassword)
@@ -347,12 +359,9 @@ func TestGetMQTTFromSupervisor(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	overrideSupervisorURL(t, server.URL)
-	t.Setenv("SUPERVISOR_TOKEN", "test-token")
-
-	config, err := GetMQTTFromSupervisor()
+	config, err := fetchMQTTConfig(t.Context(), server.Client(), server.URL, "test-token")
 	if err != nil {
-		t.Fatalf("GetMQTTFromSupervisor() failed: %v", err)
+		t.Fatalf("fetchMQTTConfig() failed: %v", err)
 	}
 
 	if config.Host != testHost || config.Port != 1883 {
@@ -375,6 +384,8 @@ func TestGetMQTTFromSupervisorWithoutToken(t *testing.T) {
 }
 
 func TestGetMQTTFromSupervisorBadStatus(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		if _, err := w.Write([]byte(`{"error":"boom"}`)); err != nil {
@@ -383,11 +394,29 @@ func TestGetMQTTFromSupervisorBadStatus(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	overrideSupervisorURL(t, server.URL)
-	t.Setenv("SUPERVISOR_TOKEN", "test-token")
+	_, err := fetchMQTTConfig(t.Context(), server.Client(), server.URL, "test-token")
+	if !errors.Is(err, ErrSupervisorBadStatus) {
+		t.Fatalf("fetchMQTTConfig() error = %v, want %v", err, ErrSupervisorBadStatus)
+	}
+}
 
-	if _, err := GetMQTTFromSupervisor(); !errors.Is(err, ErrSupervisorBadStatus) {
-		t.Fatalf("GetMQTTFromSupervisor() error = %v, want %v", err, ErrSupervisorBadStatus)
+func TestFetchMQTTConfigBoundsErrorBody(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		if _, err := w.Write(bytes.Repeat([]byte("x"), 4*maxSupervisorErrorBody)); err != nil {
+			t.Errorf("failed to write response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := fetchMQTTConfig(t.Context(), server.Client(), server.URL, "test-token")
+	if !errors.Is(err, ErrSupervisorBadStatus) {
+		t.Fatalf("fetchMQTTConfig() error = %v, want %v", err, ErrSupervisorBadStatus)
+	}
+	if len(err.Error()) > maxSupervisorErrorBody+len(ErrSupervisorBadStatus.Error())+16 {
+		t.Errorf("error message length = %d, want the response body limited to %d bytes", len(err.Error()), maxSupervisorErrorBody)
 	}
 }
 
@@ -401,13 +430,4 @@ func writeConfig(t *testing.T, name, content string) string {
 	}
 
 	return path
-}
-
-// overrideSupervisorURL points the Supervisor client at a test server.
-func overrideSupervisorURL(t *testing.T, url string) {
-	t.Helper()
-
-	original := supervisorMQTTURL
-	supervisorMQTTURL = url
-	t.Cleanup(func() { supervisorMQTTURL = original })
 }

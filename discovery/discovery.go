@@ -142,8 +142,15 @@ func ComponentKey(deviceID, objectID string) string {
 
 // ValueTemplate returns the state topic template that reads a field from the
 // flattened state payload.
+//
+// The object ID is read with subscript syntax rather than attribute access:
+// Jinja resolves attribute lookups against Python dict methods first, so
+// "{{ value_json.items }}" renders the bound method instead of the value, and
+// "{{ value_json.pm2-5 }}" parses as "value_json.pm2 - 5". A subscript reads
+// the key for both.
 func ValueTemplate(objectID string) string {
-	return "{{ value_json." + objectID + " }}"
+	escaped := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(objectID)
+	return "{{ value_json['" + escaped + "'] }}"
 }
 
 // ConfigTopic generates the MQTT topic for Home Assistant discovery.

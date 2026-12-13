@@ -13,9 +13,10 @@ const (
 	testPrefix     = "homeassistant"
 	testOriginName = "testapp"
 
-	normalizedID  = "aa_bb_cc_dd_ee_ff"
-	saltRemaining = "salt_remaining"
-	deviceName    = "Water Softener"
+	normalizedID    = "aa_bb_cc_dd_ee_ff"
+	objectIDReading = "reading"
+	saltRemaining   = "salt_remaining"
+	deviceName      = "Water Softener"
 )
 
 func TestNormalizeID(t *testing.T) {
@@ -81,8 +82,34 @@ func TestComponentKeyAndValueTemplate(t *testing.T) {
 		t.Errorf("ComponentKey() = %q, want %q", got, want)
 	}
 
-	if got, want := ValueTemplate(saltRemaining), "{{ value_json.salt_remaining }}"; got != want {
+	if got, want := ValueTemplate(saltRemaining), "{{ value_json['salt_remaining'] }}"; got != want {
 		t.Errorf("ValueTemplate() = %q, want %q", got, want)
+	}
+}
+
+func TestValueTemplateUsesSubscriptAccess(t *testing.T) {
+	// Attribute access breaks for object IDs that collide with a dict method
+	// or that are not valid Jinja identifiers. Subscript access reads the key
+	// in every case.
+	tests := []struct {
+		name     string
+		objectID string
+		want     string
+	}{
+		{name: "plain identifier", objectID: objectIDReading, want: "{{ value_json['reading'] }}"},
+		{name: "dict method items", objectID: "items", want: "{{ value_json['items'] }}"},
+		{name: "dict method keys", objectID: "keys", want: "{{ value_json['keys'] }}"},
+		{name: "dict method values", objectID: "values", want: "{{ value_json['values'] }}"},
+		{name: "dash", objectID: "pm2-5", want: "{{ value_json['pm2-5'] }}"},
+		{name: "quote", objectID: `odd'id`, want: `{{ value_json['odd\'id'] }}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ValueTemplate(test.objectID); got != test.want {
+				t.Errorf("ValueTemplate(%q) = %q, want %q", test.objectID, got, test.want)
+			}
+		})
 	}
 }
 
@@ -207,7 +234,7 @@ func TestBuilderEntities(t *testing.T) {
 	if salt.ExpireAfter != 3600 || !salt.ForceUpdate {
 		t.Errorf("override not applied: %+v", salt)
 	}
-	if salt.UnitOfMeasurement != "lb" || salt.ValueTemplate != "{{ value_json.salt_remaining }}" {
+	if salt.UnitOfMeasurement != "lb" || salt.ValueTemplate != "{{ value_json['salt_remaining'] }}" {
 		t.Errorf("entity metadata not applied: %+v", salt)
 	}
 
@@ -226,7 +253,7 @@ func TestBuilderEntities(t *testing.T) {
 	if !ok {
 		t.Fatal("missing lastseen component")
 	}
-	if lastSeen.DeviceClass != DeviceClassTimestamp || lastSeen.ValueTemplate != "{{ value_json.lastseen }}" {
+	if lastSeen.DeviceClass != DeviceClassTimestamp || lastSeen.ValueTemplate != "{{ value_json['lastseen'] }}" {
 		t.Errorf("last seen component = %+v", lastSeen)
 	}
 	if lastSeen.JSONAttributesTopic != "" {
@@ -236,7 +263,7 @@ func TestBuilderEntities(t *testing.T) {
 
 func TestBuilderWithoutOverrideAndMissingAttributesTarget(t *testing.T) {
 	payload := NewBuilder(testDeviceID).
-		AddEntities([]Entity{{ObjectID: "reading", Name: "Reading", Platform: PlatformSensor}}, nil).
+		AddEntities([]Entity{{ObjectID: objectIDReading, Name: "Reading", Platform: PlatformSensor}}, nil).
 		WithAttributesTopic(testBaseTopic, "does_not_exist").
 		Build()
 
@@ -253,7 +280,7 @@ func TestBuilderWithoutOverrideAndMissingAttributesTarget(t *testing.T) {
 func TestAddComponentAndQoS(t *testing.T) {
 	payload := NewBuilder(testDeviceID).
 		WithQoS(0).
-		AddComponent("reading", Component{Platform: PlatformSensor, ValueTemplate: ValueTemplate("reading")}).
+		AddComponent(objectIDReading, Component{Platform: PlatformSensor, ValueTemplate: ValueTemplate("reading")}).
 		Build()
 
 	if payload.QoS != 0 {
@@ -278,7 +305,7 @@ func TestPayloadJSONRoundTrip(t *testing.T) {
 		WithOrigin(OriginInfo{Name: testOriginName, SWVersion: "1.0.0", SupportURL: "https://example.invalid"}).
 		WithTopics(testBaseTopic).
 		AddEntities([]Entity{{
-			ObjectID: "reading",
+			ObjectID: objectIDReading,
 			Name:     "Reading",
 			Platform: PlatformSensor,
 		}}, nil).
@@ -395,7 +422,7 @@ func TestComponentJSONOmitEmpty(t *testing.T) {
 func TestComponentKeepsSuggestedDisplayPrecision(t *testing.T) {
 	component := Component{
 		Platform:                  PlatformSensor,
-		ValueTemplate:             "{{ value_json.present_flow }}",
+		ValueTemplate:             "{{ value_json['present_flow'] }}",
 		SuggestedDisplayPrecision: 2,
 	}
 

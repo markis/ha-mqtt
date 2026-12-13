@@ -160,6 +160,9 @@ return app.Run()
   paho opens a clean session, so a reconnect drops it.
 - State, attributes and discovery messages are retained, so a restarted Home
   Assistant sees the last known values.
+- `RemoveDiscovery` clears the retained discovery payload so Home Assistant
+  drops the device and its entities; `RemoveState` clears the retained state
+  and attributes. Use both when a device leaves the application's config.
 - `HomeAssistant.Enabled` gates the status subscription and automatic refresh.
   An unset `Enabled` means enabled, so a hand-built `MQTTConfig` behaves the
   same as a decoded file; `config.Bool(false)` opts out.

@@ -416,6 +416,47 @@ func TestRunLoopThrottlesImmediateFailures(t *testing.T) {
 	}
 }
 
+func TestSourceStoppingWhileAllDevicesReportedIsRestarted(t *testing.T) {
+	// A stop the runner requests for sleep is not delivered on the done
+	// channel (the loop is inside the sleep and re-fetches the channels), so a
+	// done signal with ShouldSleep true is a crash, not a sleep entry.
+	ctx := t.Context()
+
+	source := newFakeSource[int]()
+	slept := make(chan struct{}, 1)
+
+	runner := newTestRunner(t, Options[int]{
+		Source:         source,
+		HandleMessage:  func(int) error { return nil },
+		ShouldSleep:    func() bool { return true },
+		SleepFor:       time.Hour,
+		CheckInterval:  time.Hour,
+		RestartBackoff: time.Millisecond,
+		OnSleep:        func() { slept <- struct{}{} },
+	})
+
+	go func() { _ = runner.runLoop(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	source.markStopped()
+	source.doneChan <- struct{}{}
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 2
+	})
+
+	select {
+	case <-slept:
+		t.Error("a crashed source was treated as a planned sleep entry")
+	default:
+	}
+}
+
 func TestRunLoopEntersSleepModeAndResumes(t *testing.T) {
 	ctx := t.Context()
 

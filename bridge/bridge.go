@@ -158,7 +158,7 @@ func (b *Bridge) SetRefreshDiscovery(refresh func()) {
 
 // Start installs the connection handlers, connects to the broker, subscribes
 // to Home Assistant's status topic and publishes retained "online"
-// availability.
+// availability. The subscription is re-established on every reconnect.
 //
 // Only a failed initial connection is an error: subscribing and publishing
 // degrade to warnings because the broker may still be starting up, and every
@@ -175,18 +175,29 @@ func (b *Bridge) Start() error {
 		return fmt.Errorf("failed to connect to MQTT broker: %w", err)
 	}
 
-	if b.mqttConfig.HomeAssistant.Enabled {
-		if err := b.client.Subscribe(b.mqttConfig.HomeAssistant.StatusTopic, b.qos, b.onHomeAssistantStatus); err != nil {
-			b.logger.Warn("Failed to subscribe to Home Assistant status topic",
-				"topic", b.mqttConfig.HomeAssistant.StatusTopic, "error", err)
-		}
-	}
+	// Subscribe here as well as in onConnect: a client that does not deliver
+	// the connect callback (or a fake) still needs the initial subscription.
+	b.subscribeHomeAssistantStatus()
 
 	if err := b.PublishAvailability(AvailabilityOnline); err != nil {
 		b.logger.Warn("Failed to publish online status", "error", err)
 	}
 
 	return nil
+}
+
+// subscribeHomeAssistantStatus subscribes to Home Assistant's birth and will
+// messages. Paho opens a clean session by default, so the subscription lives
+// only as long as the connection and must be re-established on every connect.
+func (b *Bridge) subscribeHomeAssistantStatus() {
+	if !b.mqttConfig.HomeAssistant.Enabled {
+		return
+	}
+
+	if err := b.client.Subscribe(b.mqttConfig.HomeAssistant.StatusTopic, b.qos, b.onHomeAssistantStatus); err != nil {
+		b.logger.Warn("Failed to subscribe to Home Assistant status topic",
+			"topic", b.mqttConfig.HomeAssistant.StatusTopic, "error", err)
+	}
 }
 
 // Stop publishes retained "offline" availability and disconnects. Publishing
@@ -282,8 +293,11 @@ func (b *Bridge) publish(topic string, payload any) error {
 	return nil
 }
 
-// onConnect re-asserts availability, because a broker disconnect fires the
-// last will and marks every entity unavailable, then refreshes discovery.
+// onConnect re-asserts availability and re-establishes the Home Assistant
+// status subscription. A broker disconnect fires the last will and marks every
+// entity unavailable, and paho starts a clean session, so the subscription is
+// gone as well. Both are restored here, before refreshing discovery, so a later
+// Home Assistant restart still triggers a republish.
 func (b *Bridge) onConnect() {
 	b.logger.Info("MQTT connected")
 
@@ -291,6 +305,7 @@ func (b *Bridge) onConnect() {
 		b.logger.Warn("Failed to re-assert online status", "error", err)
 	}
 
+	b.subscribeHomeAssistantStatus()
 	b.refresh()
 }
 

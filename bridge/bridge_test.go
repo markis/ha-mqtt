@@ -46,6 +46,7 @@ type fakeClient struct {
 	publishErr     error
 	subscribeErr   error
 	disconnectCall int
+	subscribeCalls int
 }
 
 func newFakeClient() *fakeClient {
@@ -89,9 +90,14 @@ func (f *fakeClient) Publish(topic string, payload any, qos byte, retain bool) e
 }
 
 func (f *fakeClient) Subscribe(topic string, _ byte, handler mqtt.MessageHandler) error {
+	f.mu.Lock()
+	f.subscribeCalls++
+	f.mu.Unlock()
+
 	if f.subscribeErr != nil {
 		return f.subscribeErr
 	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subscriptions[topic] = handler
@@ -127,11 +133,18 @@ func (f *fakeClient) publications(topic string) []publish {
 	return matches
 }
 
-// subscription returns the handler registered for a topic.
-func (f *fakeClient) subscription(topic string) mqtt.MessageHandler {
+// statusSubscription returns the handler registered for Home Assistant's status topic.
+func (f *fakeClient) statusSubscription() mqtt.MessageHandler {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.subscriptions[topic]
+	return f.subscriptions[config.DefaultHomeAssistantStatusTopic]
+}
+
+// subscriptionsCount returns the number of Subscribe calls attempted.
+func (f *fakeClient) subscriptionsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.subscribeCalls
 }
 
 // newTestBridge builds a Bridge around a fake client with the Home Assistant
@@ -176,7 +189,7 @@ func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 		t.Fatalf("Start() failed: %v", err)
 	}
 
-	if client.subscription(config.DefaultHomeAssistantStatusTopic) == nil {
+	if client.statusSubscription() == nil {
 		t.Fatal("Start() did not subscribe to the Home Assistant status topic")
 	}
 
@@ -201,8 +214,15 @@ func TestStartSkipsSubscriptionWhenHomeAssistantDisabled(t *testing.T) {
 		t.Fatalf("Start() failed: %v", err)
 	}
 
-	if client.subscription(config.DefaultHomeAssistantStatusTopic) != nil {
+	if client.statusSubscription() != nil {
 		t.Error("Start() subscribed to the status topic with the integration disabled")
+	}
+
+	// A reconnect must not subscribe either.
+	client.onConnect()
+
+	if got := client.subscriptionsCount(); got != 0 {
+		t.Errorf("subscribed %d times with the integration disabled, want 0", got)
 	}
 }
 
@@ -277,7 +297,7 @@ func TestHomeAssistantStatusTriggersRefreshOnlyOnBirth(t *testing.T) {
 		t.Fatalf("Start() failed: %v", err)
 	}
 
-	handler := client.subscription(config.DefaultHomeAssistantStatusTopic)
+	handler := client.statusSubscription()
 	if handler == nil {
 		t.Fatal("no status subscription")
 	}
@@ -443,4 +463,52 @@ func TestStopWithoutClientIsNoOp(t *testing.T) {
 	bridge.client = nil
 
 	bridge.Stop()
+}
+
+func TestConnectResubscribesHomeAssistantStatus(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	if got := client.subscriptionsCount(); got != 1 {
+		t.Fatalf("subscribed %d times after Start, want 1", got)
+	}
+
+	// A reconnect (paho fires onConnect again) drops the clean-session
+	// subscription; it must be re-established.
+	client.onConnect()
+
+	if got := client.subscriptionsCount(); got != 2 {
+		t.Errorf("subscribed %d times after reconnect, want 2", got)
+	}
+	if client.statusSubscription() == nil {
+		t.Error("Home Assistant status subscription missing after reconnect")
+	}
+}
+
+func TestSubscribeFailureIsNotFatal(t *testing.T) {
+	client := newFakeClient()
+	client.subscribeErr = errBrokerDown
+
+	refreshes := 0
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() { refreshes++ },
+	})
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed on a subscribe error: %v", err)
+	}
+
+	// A reconnect retries the subscription and still refreshes discovery.
+	client.onConnect()
+
+	if got := client.subscriptionsCount(); got != 2 {
+		t.Errorf("subscribe attempts = %d, want 2", got)
+	}
+	if refreshes != 1 {
+		t.Errorf("refreshes = %d, want 1", refreshes)
+	}
 }

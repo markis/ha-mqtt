@@ -30,6 +30,9 @@ var (
 	// ErrConnectTimeout is returned when the broker does not complete the
 	// connection handshake within the configured ConnectTimeout.
 	ErrConnectTimeout = errors.New("failed to connect to MQTT broker: timed out")
+	// ErrBrokerTimeout is returned when the broker does not acknowledge a
+	// subscribe or unsubscribe within the configured RequestTimeout.
+	ErrBrokerTimeout = errors.New("timed out waiting for the MQTT broker")
 )
 
 // PahoClient wraps the Paho MQTT client.
@@ -79,9 +82,11 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 		}
 	}
 
-	// Create MQTT client options
+	// Create MQTT client options. Register exactly one broker URL: paho tries
+	// brokers in the order they are added, so a plaintext URL registered ahead
+	// of the TLS URL would make an encrypted connection start in the clear.
 	opts := mqtt.NewClientOptions()
-	opts.AddBroker("tcp://" + net.JoinHostPort(config.Host, strconv.Itoa(config.Port)))
+	opts.AddBroker(brokerURL(config))
 	opts.SetClientID(config.ClientID)
 
 	if config.Username != "" {
@@ -95,9 +100,6 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 	opts.SetDefaultPublishHandler(client.defaultMessageHandler)
 
 	if tlsConfig != nil {
-		if config.TLSEnabled {
-			opts.AddBroker("ssl://" + net.JoinHostPort(config.Host, strconv.Itoa(config.Port)))
-		}
 		opts.SetTLSConfig(tlsConfig)
 	}
 
@@ -112,6 +114,31 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (Client, error) {
 
 	client.client = mqtt.NewClient(opts)
 	return client, nil
+}
+
+// brokerURL returns the broker address with the scheme that matches the
+// transport security: "ssl" when TLS is enabled, "tcp" otherwise.
+func brokerURL(config *ClientConfig) string {
+	scheme := "tcp"
+	if config.TLSEnabled {
+		scheme = "ssl"
+	}
+
+	return scheme + "://" + net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
+}
+
+// waitForBroker blocks until a broker operation token completes. Paho tokens
+// carry no deadline of their own, so a lost acknowledgement would otherwise
+// block the caller forever.
+func waitForBroker(token mqtt.Token, timeout time.Duration) error {
+	if !token.WaitTimeout(timeout) {
+		return fmt.Errorf("%w after %s", ErrBrokerTimeout, timeout)
+	}
+	if err := token.Error(); err != nil {
+		return err //nolint:wrapcheck // callers add the operation and topic
+	}
+
+	return nil
 }
 
 // Connect establishes connection to the MQTT broker.
@@ -193,8 +220,8 @@ func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) e
 		}
 	})
 
-	if token.WaitTimeout(c.config.RequestTimeout) && token.Error() != nil {
-		return fmt.Errorf("failed to subscribe to topic %s: %w", topic, token.Error())
+	if err := waitForBroker(token, c.config.RequestTimeout); err != nil {
+		return fmt.Errorf("failed to subscribe to topic %s: %w", topic, err)
 	}
 
 	return nil
@@ -209,8 +236,8 @@ func (c *PahoClient) Unsubscribe(topic string) error {
 	c.logger.Debug("Unsubscribing from MQTT topic", "topic", topic)
 
 	token := c.client.Unsubscribe(topic)
-	if token.WaitTimeout(c.config.RequestTimeout) && token.Error() != nil {
-		return fmt.Errorf("failed to unsubscribe from topic %s: %w", topic, token.Error())
+	if err := waitForBroker(token, c.config.RequestTimeout); err != nil {
+		return fmt.Errorf("failed to unsubscribe from topic %s: %w", topic, err)
 	}
 
 	return nil

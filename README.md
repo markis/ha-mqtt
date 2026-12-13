@@ -148,6 +148,8 @@ return app.Run()
   unavailable until this happens.
 - Home Assistant's birth message (`online` on its status topic) refreshes
   discovery; its will message (`offline`) does not.
+- The Home Assistant status subscription is re-established on every connect:
+  paho opens a clean session, so a reconnect drops it.
 - State, attributes and discovery messages are retained, so a restarted Home
   Assistant sees the last known values.
 - `HomeAssistant.Enabled` gates the status subscription and automatic refresh.

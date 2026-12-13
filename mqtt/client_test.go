@@ -35,6 +35,12 @@ func TestNewClientAppliesDefaultTimeouts(t *testing.T) {
 	if pahoClient.config.KeepAlive != 60*time.Second {
 		t.Errorf("KeepAlive = %v, want 60s", pahoClient.config.KeepAlive)
 	}
+	if pahoClient.config.MaxReconnectInterval != DefaultMaxReconnectInterval {
+		t.Errorf("MaxReconnectInterval = %v, want %v", pahoClient.config.MaxReconnectInterval, DefaultMaxReconnectInterval)
+	}
+	if pahoClient.config.ConnectRetryInterval != DefaultConnectRetryInterval {
+		t.Errorf("ConnectRetryInterval = %v, want %v", pahoClient.config.ConnectRetryInterval, DefaultConnectRetryInterval)
+	}
 }
 
 func TestNewClientDoesNotMutateConfig(t *testing.T) {
@@ -158,6 +164,31 @@ func (f fakeToken) Wait() bool                     { return true }
 func (f fakeToken) WaitTimeout(time.Duration) bool { return f.completed }
 func (f fakeToken) Done() <-chan struct{}          { return nil }
 func (f fakeToken) Error() error                   { return f.err }
+
+func TestConnectTimeoutAbandonsTheAttempt(t *testing.T) {
+	config := &ClientConfig{
+		Host:           testHost,
+		Port:           1883,
+		ClientID:       testClientID,
+		ConnectTimeout: time.Millisecond,
+	}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	broker.connectToken = fakeToken{completed: false}
+	client.client = broker
+
+	if err := client.Connect(); !errors.Is(err, ErrConnectTimeout) {
+		t.Fatalf("Connect() error = %v, want %v", err, ErrConnectTimeout)
+	}
+	if broker.disconnectCalls != 1 {
+		t.Errorf("Disconnect calls = %d, want 1 so the background attempt stops", broker.disconnectCalls)
+	}
+}
 
 func TestConnectionHandlersAreConcurrencySafe(t *testing.T) {
 	// Paho invokes the wrapped handlers from its own goroutines while the

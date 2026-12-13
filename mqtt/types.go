@@ -30,6 +30,15 @@ type ClientConfig struct {
 
 	KeepAlive      time.Duration
 	ConnectTimeout time.Duration
+	// MaxReconnectInterval caps the backoff between reconnect attempts. Zero
+	// means DefaultMaxReconnectInterval.
+	MaxReconnectInterval time.Duration
+	// ConnectRetry makes Connect retry until the broker answers instead of
+	// failing at the first attempt, which matters while a broker is starting.
+	ConnectRetry bool
+	// ConnectRetryInterval is the delay between retries. Zero means
+	// DefaultConnectRetryInterval.
+	ConnectRetryInterval time.Duration
 
 	// RequestTimeout bounds how long Publish, Subscribe, and Unsubscribe wait
 	// for broker operations. Without it, QoS 1 publishes pending during a

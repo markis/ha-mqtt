@@ -16,6 +16,12 @@ const (
 // messages the way Paho's router would.
 type fakePahoClient struct {
 	callbacks map[string]mqtt.MessageHandler
+	// connectToken overrides the token Connect returns, so a test can make
+	// the initial connection time out.
+	connectToken mqtt.Token
+	// disconnectCalls counts Disconnect calls, including the one Connect makes
+	// when it abandons a timed-out attempt.
+	disconnectCalls int
 }
 
 func newFakePahoClient() *fakePahoClient {
@@ -24,8 +30,16 @@ func newFakePahoClient() *fakePahoClient {
 
 func (f *fakePahoClient) IsConnected() bool      { return true }
 func (f *fakePahoClient) IsConnectionOpen() bool { return true }
-func (f *fakePahoClient) Connect() mqtt.Token    { return fakeToken{completed: true} }
-func (f *fakePahoClient) Disconnect(uint)        {}
+
+func (f *fakePahoClient) Connect() mqtt.Token {
+	if f.connectToken != nil {
+		return f.connectToken
+	}
+
+	return fakeToken{completed: true}
+}
+
+func (f *fakePahoClient) Disconnect(uint) { f.disconnectCalls++ }
 
 func (f *fakePahoClient) Publish(string, byte, bool, any) mqtt.Token {
 	return fakeToken{completed: true}

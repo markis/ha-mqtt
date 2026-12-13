@@ -44,6 +44,8 @@ var (
 	// ErrNoClient is returned by Start when the Bridge was built without an
 	// MQTT client.
 	ErrNoClient = errors.New("bridge has no MQTT client")
+	// ErrInvalidQoS is returned when Options.QoS is not 0, 1 or 2.
+	ErrInvalidQoS = errors.New("invalid MQTT QoS")
 )
 
 // Options configures a Bridge.
@@ -54,9 +56,10 @@ type Options struct {
 	MQTT config.MQTTConfig
 	// ClientID identifies the MQTT session and should be unique per instance.
 	ClientID string
-	// QoS is the QoS of every published message. Zero means
-	// discovery.DefaultQoS.
-	QoS byte
+	// QoS is the QoS of every published message. Nil means
+	// discovery.DefaultQoS; use QoSLevel to select a level explicitly, since
+	// a plain zero-valued byte cannot express "unset" and QoS 0 separately.
+	QoS *byte
 	// Logger receives connection and publishing diagnostics. Nil means
 	// slog.Default().
 	Logger *slog.Logger
@@ -66,6 +69,11 @@ type Options struct {
 	// Assistant reports itself online, so the application can republish its
 	// retained discovery payloads.
 	RefreshDiscovery func()
+}
+
+// QoSLevel returns a pointer to level, for Options.QoS.
+func QoSLevel(level byte) *byte {
+	return &level
 }
 
 // Bridge publishes state, attributes and discovery messages and keeps the
@@ -134,9 +142,13 @@ func newBridge(opts Options) (*Bridge, error) {
 		logger = slog.Default()
 	}
 
-	qos := opts.QoS
-	if qos == 0 {
-		qos = discovery.DefaultQoS
+	qos := byte(discovery.DefaultQoS)
+	if opts.QoS != nil {
+		qos = *opts.QoS
+	}
+
+	if qos > 2 {
+		return nil, fmt.Errorf("%w: %d", ErrInvalidQoS, qos)
 	}
 
 	return &Bridge{

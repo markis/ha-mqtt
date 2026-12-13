@@ -27,6 +27,14 @@ const DefaultRequestTimeout = 10 * time.Second
 const (
 	DefaultPort    = 1883
 	DefaultTLSPort = 8883
+
+	// DefaultMaxReconnectInterval caps the exponential backoff between
+	// reconnect attempts. Paho's own default is ten minutes, which leaves
+	// every entity unavailable for minutes after the broker returns.
+	DefaultMaxReconnectInterval = 30 * time.Second
+	// DefaultConnectRetryInterval is the delay between attempts when
+	// ClientConfig.ConnectRetry is enabled.
+	DefaultConnectRetryInterval = 5 * time.Second
 )
 
 var (
@@ -114,6 +122,9 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (*PahoClient, error) {
 	opts.SetKeepAlive(cfg.KeepAlive)
 	opts.SetConnectTimeout(cfg.ConnectTimeout)
 	opts.SetAutoReconnect(true)
+	opts.SetMaxReconnectInterval(cfg.MaxReconnectInterval)
+	opts.SetConnectRetry(cfg.ConnectRetry)
+	opts.SetConnectRetryInterval(cfg.ConnectRetryInterval)
 	opts.SetDefaultPublishHandler(client.defaultMessageHandler)
 
 	if tlsConfig != nil {
@@ -150,6 +161,12 @@ func normalizeConfig(config *ClientConfig) (ClientConfig, error) {
 	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = DefaultRequestTimeout
+	}
+	if cfg.MaxReconnectInterval == 0 {
+		cfg.MaxReconnectInterval = DefaultMaxReconnectInterval
+	}
+	if cfg.ConnectRetryInterval == 0 {
+		cfg.ConnectRetryInterval = DefaultConnectRetryInterval
 	}
 	if cfg.Port == 0 {
 		cfg.Port = DefaultPort
@@ -202,6 +219,10 @@ func (c *PahoClient) Connect() error {
 
 	token := c.client.Connect()
 	if !token.WaitTimeout(c.config.ConnectTimeout) {
+		// Abandon the attempt. Without this paho keeps connecting in the
+		// background and may later fire onConnect on a client the caller
+		// believes failed.
+		c.client.Disconnect(0)
 		return fmt.Errorf("%w after %s", ErrConnectTimeout, c.config.ConnectTimeout)
 	}
 	if token.Error() != nil {

@@ -4,7 +4,14 @@ import (
 	"time"
 )
 
-// MessageHandler represents a callback function for handling incoming MQTT messages.
+// MessageHandler represents a callback function for handling incoming MQTT
+// messages. The topic is the concrete topic a message was published to, which
+// can differ from a wildcard subscription filter.
+//
+// Paho invokes handlers concurrently, on goroutines of its own, and a handler
+// may publish: ordered delivery is disabled precisely so that a publish which
+// waits for a broker acknowledgement does not stall the packet router. A
+// handler must therefore be safe for concurrent use.
 type MessageHandler func(topic string, payload []byte)
 
 // ConnectHandler represents a callback function for handling MQTT connect events.

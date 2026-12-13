@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/markis/ha-mqtt/config"
@@ -70,12 +71,16 @@ type Options struct {
 // Bridge publishes state, attributes and discovery messages and keeps the
 // broker's view of the application's availability accurate.
 type Bridge struct {
-	client           mqtt.Client
-	mqttConfig       config.MQTTConfig
-	qos              byte
-	logger           *slog.Logger
-	healthCheck      *healthcheck.File
-	refreshDiscovery func()
+	client      mqtt.Client
+	mqttConfig  config.MQTTConfig
+	qos         byte
+	logger      *slog.Logger
+	healthCheck *healthcheck.File
+
+	// refreshDiscovery is installed before Start and may be replaced later,
+	// while Paho callbacks read it, so both sides take the lock.
+	refreshDiscovery    func()
+	refreshDiscoveryMux sync.RWMutex
 }
 
 // New creates a Bridge and its MQTT client, including the retained "offline"
@@ -151,9 +156,11 @@ func (b *Bridge) Client() mqtt.Client {
 
 // SetRefreshDiscovery installs the callback that republishes discovery
 // payloads. It runs after every connect and on Home Assistant's birth
-// message.
+// message, which may happen on Paho's goroutines.
 func (b *Bridge) SetRefreshDiscovery(refresh func()) {
+	b.refreshDiscoveryMux.Lock()
 	b.refreshDiscovery = refresh
+	b.refreshDiscoveryMux.Unlock()
 }
 
 // Start installs the connection handlers, connects to the broker, subscribes
@@ -328,10 +335,15 @@ func (b *Bridge) onHomeAssistantStatus(_ string, payload []byte) {
 	b.refresh()
 }
 
-// refresh invokes the discovery callback when one is installed.
+// refresh invokes the discovery callback when one is installed. The callback
+// is copied under the lock and invoked outside it so a slow refresh cannot
+// block SetRefreshDiscovery.
 func (b *Bridge) refresh() {
-	if b.refreshDiscovery == nil {
-		return
+	b.refreshDiscoveryMux.RLock()
+	refresh := b.refreshDiscovery
+	b.refreshDiscoveryMux.RUnlock()
+
+	if refresh != nil {
+		refresh()
 	}
-	b.refreshDiscovery()
 }

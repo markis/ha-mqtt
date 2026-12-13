@@ -182,6 +182,24 @@ func TestNewDefaultsQoS(t *testing.T) {
 	}
 }
 
+func TestSetRefreshDiscoveryIsConcurrencySafe(t *testing.T) {
+	// SetRefreshDiscovery may run while Paho's callbacks refresh discovery.
+	// Run both concurrently: this test is meaningful under the race detector.
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for range 100 {
+				bridge.SetRefreshDiscovery(func() {})
+				bridge.refresh()
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 	client := newFakeClient()
 	bridge := newTestBridge(t, client, Options{})

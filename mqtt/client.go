@@ -41,9 +41,13 @@ type PahoClient struct {
 	config ClientConfig
 	logger *slog.Logger
 
+	// Callback handlers. Paho invokes them from its own goroutines, so both
+	// reads and writes take handlersMux.
+	onConnect        ConnectHandler
+	onConnectionLost ConnectionLostHandler
+	handlersMux      sync.RWMutex
+
 	// Message handlers
-	onConnect          ConnectHandler
-	onConnectionLost   ConnectionLostHandler
 	messageHandlers    map[string]MessageHandler
 	messageHandlersMux sync.RWMutex
 }
@@ -238,12 +242,16 @@ func (c *PahoClient) Unsubscribe(topic string) error {
 
 // SetOnConnectHandler sets the handler for connect events.
 func (c *PahoClient) SetOnConnectHandler(handler ConnectHandler) {
+	c.handlersMux.Lock()
 	c.onConnect = handler
+	c.handlersMux.Unlock()
 }
 
 // SetOnConnectionLostHandler sets the handler for connection lost events.
 func (c *PahoClient) SetOnConnectionLostHandler(handler ConnectionLostHandler) {
+	c.handlersMux.Lock()
 	c.onConnectionLost = handler
+	c.handlersMux.Unlock()
 }
 
 // configureTLS configures TLS settings.
@@ -281,19 +289,30 @@ func (c *PahoClient) configureTLS() (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-// onConnectHandler handles connection events.
+// onConnectHandler handles connection events. The handler is copied under the
+// lock and invoked outside it, so a slow callback cannot block the setters.
 func (c *PahoClient) onConnectHandler(_ mqtt.Client) {
 	c.logger.Info("MQTT client connected")
-	if c.onConnect != nil {
-		c.onConnect()
+
+	c.handlersMux.RLock()
+	handler := c.onConnect
+	c.handlersMux.RUnlock()
+
+	if handler != nil {
+		handler()
 	}
 }
 
 // onConnectionLostHandler handles connection lost events.
 func (c *PahoClient) onConnectionLostHandler(_ mqtt.Client, err error) {
 	c.logger.Warn("MQTT connection lost", "error", err)
-	if c.onConnectionLost != nil {
-		c.onConnectionLost(err)
+
+	c.handlersMux.RLock()
+	handler := c.onConnectionLost
+	c.handlersMux.RUnlock()
+
+	if handler != nil {
+		handler(err)
 	}
 }
 

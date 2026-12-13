@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -99,6 +100,36 @@ func (f fakeToken) Wait() bool                     { return true }
 func (f fakeToken) WaitTimeout(time.Duration) bool { return f.completed }
 func (f fakeToken) Done() <-chan struct{}          { return nil }
 func (f fakeToken) Error() error                   { return f.err }
+
+func TestConnectionHandlersAreConcurrencySafe(t *testing.T) {
+	// Paho invokes the wrapped handlers from its own goroutines while the
+	// application installs replacements. Run both concurrently: this test is
+	// meaningful under the race detector.
+	config := &ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	pahoClient, ok := client.(*PahoClient)
+	if !ok {
+		t.Fatalf("NewClient() returned %T, want *PahoClient", client)
+	}
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for range 100 {
+				pahoClient.SetOnConnectHandler(func() {})
+				pahoClient.onConnectHandler(nil)
+				pahoClient.SetOnConnectionLostHandler(func(_ error) {})
+				pahoClient.onConnectionLostHandler(nil, errBrokerRefused)
+			}
+		})
+	}
+	wg.Wait()
+}
 
 func TestBrokerURL(t *testing.T) {
 	tests := []struct {

@@ -157,7 +157,7 @@ func newTestBridge(t *testing.T, client *fakeClient, opts Options) *Bridge {
 	if opts.MQTT.BaseTopic == "" {
 		opts.MQTT.BaseTopic = testBaseTopic
 	}
-	opts.MQTT.HomeAssistant.Enabled = true
+	opts.MQTT.HomeAssistant.Enabled = config.Bool(true)
 	opts.Logger = slog.New(slog.DiscardHandler)
 
 	bridge, err := NewWithClient(client, opts)
@@ -260,7 +260,7 @@ func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 func TestStartSkipsSubscriptionWhenHomeAssistantDisabled(t *testing.T) {
 	client := newFakeClient()
 	bridge := newTestBridge(t, client, Options{})
-	bridge.mqttConfig.HomeAssistant.Enabled = false
+	bridge.mqttConfig.HomeAssistant.Enabled = config.Bool(false)
 
 	if err := bridge.Start(); err != nil {
 		t.Fatalf("Start() failed: %v", err)

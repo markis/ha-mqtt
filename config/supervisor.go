@@ -88,12 +88,8 @@ func GetMQTTFromSupervisor() (*MQTTConfig, error) {
 			Enabled: mqttResp.Data.SSL,
 		},
 		// The Supervisor only exists inside Home Assistant, so the
-		// integration is available by definition. Without this, replacing
-		// the configuration with the Supervisor's values would silently
-		// disable the Home Assistant status subscription.
-		HomeAssistant: HomeAssistantConfig{
-			Enabled: true,
-		},
+		// integration is available by definition. A nil Enabled already
+		// means enabled, so no explicit workaround is needed here.
 	}
 
 	return mqttConfig, nil

@@ -209,7 +209,7 @@ func (b *Bridge) Start() error {
 // messages. Paho opens a clean session by default, so the subscription lives
 // only as long as the connection and must be re-established on every connect.
 func (b *Bridge) subscribeHomeAssistantStatus() {
-	if !b.mqttConfig.HomeAssistant.Enabled {
+	if !b.mqttConfig.HomeAssistant.IsEnabled() {
 		return
 	}
 

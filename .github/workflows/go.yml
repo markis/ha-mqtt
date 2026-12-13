@@ -24,7 +24,7 @@ jobs:
           go-version: stable
 
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
 
   golangci:
     name: lint

@@ -22,14 +22,18 @@ type fakePahoClient struct {
 	// disconnectCalls counts Disconnect calls, including the one Connect makes
 	// when it abandons a timed-out attempt.
 	disconnectCalls int
+	// connected reports the state Publish checks before using the broker.
+	connected bool
+	// publishCalls counts messages handed to Paho.
+	publishCalls int
 }
 
 func newFakePahoClient() *fakePahoClient {
-	return &fakePahoClient{callbacks: make(map[string]mqtt.MessageHandler)}
+	return &fakePahoClient{callbacks: make(map[string]mqtt.MessageHandler), connected: true}
 }
 
-func (f *fakePahoClient) IsConnected() bool      { return true }
-func (f *fakePahoClient) IsConnectionOpen() bool { return true }
+func (f *fakePahoClient) IsConnected() bool      { return f.connected }
+func (f *fakePahoClient) IsConnectionOpen() bool { return f.connected }
 
 func (f *fakePahoClient) Connect() mqtt.Token {
 	if f.connectToken != nil {
@@ -42,6 +46,8 @@ func (f *fakePahoClient) Connect() mqtt.Token {
 func (f *fakePahoClient) Disconnect(uint) { f.disconnectCalls++ }
 
 func (f *fakePahoClient) Publish(string, byte, bool, any) mqtt.Token {
+	f.publishCalls++
+
 	return fakeToken{completed: true}
 }
 

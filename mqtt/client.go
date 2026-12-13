@@ -48,6 +48,10 @@ var (
 	// certificate and key is configured, which would silently degrade mutual
 	// TLS to server-only TLS.
 	ErrIncompleteTLSKeyPair = errors.New("mqtt client certificate and key must both be set")
+	// ErrInvalidQoS is returned when a publish or subscribe QoS is not 0, 1 or
+	// 2. Paho does not validate the level, so an invalid value would become an
+	// MQTT protocol violation on the wire.
+	ErrInvalidQoS = errors.New("invalid MQTT QoS")
 )
 
 var (
@@ -271,6 +275,10 @@ func (c *PahoClient) IsConnected() bool {
 // empty []byte; bridge.RemoveDiscovery and bridge.RemoveState do that for the
 // device topics.
 func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) error {
+	if qos > 2 {
+		return fmt.Errorf("failed to publish to topic %s: %w", topic, ErrInvalidQoS)
+	}
+
 	if !c.client.IsConnected() {
 		return fmt.Errorf("failed to publish to topic %s: %w", topic, ErrNotConnected)
 	}
@@ -307,6 +315,10 @@ func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) e
 // message the broker delivers immediately after the SUBACK is not dropped,
 // and rolled back when the call fails.
 func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) error {
+	if qos > 2 {
+		return fmt.Errorf("failed to subscribe to topic %s: %w", topic, ErrInvalidQoS)
+	}
+
 	c.logger.Debug("Subscribing to MQTT topic", "topic", topic, "qos", qos)
 
 	// Paho routes each message to the callback registered for the filter that

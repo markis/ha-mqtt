@@ -88,9 +88,15 @@ type Options[M any] struct {
 
 // Runner supervises a Source and drives the application main loop.
 type Runner[M any] struct {
-	opts     Options[M]
-	logger   *slog.Logger
-	cancel   context.CancelFunc
+	opts   Options[M]
+	logger *slog.Logger
+
+	// cancel is installed by Run and may be called by Shutdown or the signal
+	// handler, so both the write and the reads take the lock.
+	cancelMux sync.Mutex
+	cancel    context.CancelFunc
+	stopped   bool
+
 	stopOnce sync.Once
 }
 
@@ -125,10 +131,15 @@ func (r *Runner[M]) Run() error {
 	r.logger.Info("Starting "+r.opts.Name, "version", r.opts.Version)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r.cancel = cancel
 	defer cancel()
 
-	r.setupSignalHandling(ctx)
+	if !r.installCancel(cancel) {
+		// Shutdown ran before Run: do not start a source that is already
+		// meant to be stopped.
+		return nil
+	}
+
+	r.setupSignalHandling(ctx, cancel)
 
 	if r.opts.OnStart != nil {
 		if err := r.opts.OnStart(); err != nil {
@@ -141,9 +152,36 @@ func (r *Runner[M]) Run() error {
 	return r.runLoop(ctx)
 }
 
-// Shutdown runs the shutdown hook once and stops the source. It is safe to
-// call from any goroutine; subsequent calls are no-ops.
+// installCancel stores the run context's cancel function and reports whether
+// the runner may start. It returns false when Shutdown already ran, so a
+// source is never started after an external shutdown request.
+func (r *Runner[M]) installCancel(cancel context.CancelFunc) bool {
+	r.cancelMux.Lock()
+	defer r.cancelMux.Unlock()
+
+	if r.stopped {
+		return false
+	}
+
+	r.cancel = cancel
+
+	return true
+}
+
+// Shutdown requests the run loop to stop, runs the shutdown hook once and
+// stops the source. It is safe to call from any goroutine; subsequent calls
+// are no-ops. Run observes the canceled context and returns, so an external
+// caller sees the same shutdown sequence as a signal.
 func (r *Runner[M]) Shutdown() {
+	r.cancelMux.Lock()
+	r.stopped = true
+	cancel := r.cancel
+	r.cancelMux.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
 	r.stopOnce.Do(func() {
 		if r.opts.OnShutdown != nil {
 			r.opts.OnShutdown()
@@ -156,7 +194,7 @@ func (r *Runner[M]) Shutdown() {
 }
 
 // setupSignalHandling cancels the run context on SIGINT or SIGTERM.
-func (r *Runner[M]) setupSignalHandling(ctx context.Context) {
+func (r *Runner[M]) setupSignalHandling(ctx context.Context, cancel context.CancelFunc) {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
@@ -166,7 +204,7 @@ func (r *Runner[M]) setupSignalHandling(ctx context.Context) {
 		select {
 		case sig := <-sigChan:
 			r.logger.Info("Received signal", "signal", sig)
-			r.cancel()
+			cancel()
 		case <-ctx.Done():
 		}
 	}()

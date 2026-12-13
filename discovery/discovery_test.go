@@ -14,6 +14,8 @@ const (
 	testOriginName = "testapp"
 
 	normalizedID    = "aa_bb_cc_dd_ee_ff"
+	testIdentifier  = "csi_aa_bb_cc_dd_ee_ff"
+	testStatusTopic = "csi/status"
 	objectIDReading = "reading"
 	saltRemaining   = "salt_remaining"
 	deviceName      = "Water Softener"
@@ -79,7 +81,7 @@ func TestTopics(t *testing.T) {
 		{
 			name: "status",
 			got:  StatusTopic(testBaseTopic),
-			want: "csi/status",
+			want: testStatusTopic,
 		},
 	}
 
@@ -223,7 +225,7 @@ func TestBuilderMetadata(t *testing.T) {
 	if payload.StateTopic != "csi/aa_bb_cc_dd_ee_ff/state" {
 		t.Errorf("StateTopic = %q", payload.StateTopic)
 	}
-	if payload.AvailabilityTopic != "csi/status" {
+	if payload.AvailabilityTopic != testStatusTopic {
 		t.Errorf("AvailabilityTopic = %q", payload.AvailabilityTopic)
 	}
 	if payload.Device.Name != deviceName || payload.Origin.Name != testOriginName {
@@ -309,7 +311,7 @@ func TestAddComponentAndQoS(t *testing.T) {
 func TestPayloadJSONRoundTrip(t *testing.T) {
 	payload := NewBuilder(testDeviceID).
 		WithDevice(DeviceInfo{
-			Identifiers:  "csi_aa_bb_cc_dd_ee_ff",
+			Identifiers:  testIdentifier,
 			Name:         deviceName,
 			Manufacturer: "Test Mfg",
 			Model:        "Model X",
@@ -356,7 +358,7 @@ func TestMinimalPayloadOmitsEmptyOptionalFields(t *testing.T) {
 	// string is not merely noise: it fails discovery. Empty device metadata
 	// also shows up as blank entries in the device registry.
 	payload := Payload{
-		Device: DeviceInfo{Identifiers: "csi_aa_bb_cc_dd_ee_ff", Name: deviceName},
+		Device: DeviceInfo{Identifiers: testIdentifier, Name: deviceName},
 		Origin: OriginInfo{Name: testOriginName},
 		Components: map[string]Component{
 			"aa_bb_cc_dd_ee_ff_reading": {
@@ -529,6 +531,70 @@ func TestDeviceInfoExtendedFieldsAndExtra(t *testing.T) {
 	connection, ok := decoded["connections"].([]any)
 	if !ok || len(connection) != 1 {
 		t.Fatalf("device.connections = %v, want one connection", decoded["connections"])
+	}
+}
+
+func TestPayloadExtraMergesRootFields(t *testing.T) {
+	payload := NewBuilder(testDeviceID).
+		WithDevice(DeviceInfo{Identifiers: testIdentifier, Name: deviceName}).
+		WithOrigin(OriginInfo{Name: testOriginName}).
+		WithTopics(testBaseTopic).
+		WithExtra(map[string]any{
+			"availability": []map[string]string{{
+				"topic":             testStatusTopic,
+				"payload_available": "online",
+			}},
+			"encoding": "utf-8",
+		}).
+		Build()
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("Failed to marshal Payload: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal Payload: %v", err)
+	}
+
+	if decoded["encoding"] != "utf-8" {
+		t.Errorf("encoding = %v, want utf-8", decoded["encoding"])
+	}
+
+	availability, ok := decoded["availability"].([]any)
+	if !ok || len(availability) != 1 {
+		t.Fatalf("availability = %v, want the list form from Extra", decoded["availability"])
+	}
+	entry, ok := availability[0].(map[string]any)
+	if !ok || entry["topic"] != testStatusTopic {
+		t.Errorf("availability[0] = %v, want topic csi/status", availability[0])
+	}
+
+	// The map itself is not part of the MQTT payload.
+	if _, ok := decoded["Extra"]; ok {
+		t.Error("Payload.Extra was serialized as a field")
+	}
+}
+
+func TestPayloadExtraOverridesModelledField(t *testing.T) {
+	payload := Payload{
+		StateTopic: "csi/original/state",
+		Extra:      map[string]any{"state_topic": "csi/override/state"},
+	}
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("Failed to marshal Payload: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal Payload: %v", err)
+	}
+
+	if decoded["state_topic"] != "csi/override/state" {
+		t.Errorf("state_topic = %v, want the Extra override", decoded["state_topic"])
 	}
 }
 

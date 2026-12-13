@@ -403,6 +403,63 @@ func TestShutdownRunsHooksOnce(t *testing.T) {
 	}
 }
 
+func TestShutdownCancelsRun(t *testing.T) {
+	// Shutdown is documented as callable from any goroutine; it must end Run
+	// rather than leave the loop (and the source) running.
+	source := newFakeSource[int]()
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+		CheckInterval: 20 * time.Millisecond,
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.Run() }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	runner.Shutdown()
+
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("Run() error = %v, want nil", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("Run() did not return after Shutdown()")
+	}
+
+	if starts, stops := source.counts(); starts != 1 || stops != 1 {
+		t.Errorf("starts, stops = %d, %d, want 1, 1", starts, stops)
+	}
+	if source.IsRunning() {
+		t.Error("source is still running after Shutdown()")
+	}
+}
+
+func TestShutdownBeforeRunDoesNotStartSource(t *testing.T) {
+	source := newFakeSource[int]()
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+	})
+
+	runner.Shutdown()
+
+	if err := runner.Run(); err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+
+	if starts, _ := source.counts(); starts != 0 {
+		t.Errorf("starts = %d, want 0", starts)
+	}
+}
+
 func TestRunReturnsStartError(t *testing.T) {
 	startErr := errMQTTDown
 

@@ -11,9 +11,17 @@ import (
 	"time"
 )
 
-// supervisorMQTTURL is the Supervisor endpoint that reports the MQTT service
-// credentials. It is a variable so tests can point it at a local server.
-var supervisorMQTTURL = "http://supervisor/services/mqtt" //nolint:gochecknoglobals // overridden by tests
+const (
+	// supervisorMQTTURL is the Supervisor endpoint that reports the MQTT
+	// service credentials.
+	supervisorMQTTURL = "http://supervisor/services/mqtt"
+	// supervisorTimeout bounds the Supervisor request made by the
+	// context-free entry point.
+	supervisorTimeout = 10 * time.Second
+	// maxSupervisorErrorBody bounds how much of an error response is quoted
+	// in the returned error.
+	maxSupervisorErrorBody = 4 << 10
+)
 
 // Errors returned when querying the Home Assistant Supervisor API.
 var (
@@ -35,30 +43,39 @@ type SupervisorMQTTData struct {
 	SSL      bool   `json:"ssl"`
 }
 
-// GetMQTTFromSupervisor fetches MQTT config from HA Supervisor API.
+// GetMQTTFromSupervisor fetches the MQTT config from the Home Assistant
+// Supervisor API with a fixed ten-second timeout.
 //
-// It returns ErrSupervisorNoToken when SUPERVISOR_TOKEN is unset, which lets
-// a standalone deployment fall back to its own configuration file.
+// It returns ErrSupervisorNoToken when SUPERVISOR_TOKEN is unset, which lets a
+// standalone deployment fall back to its own configuration file.
 func GetMQTTFromSupervisor() (*MQTTConfig, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), supervisorTimeout)
+	defer cancel()
+
+	return GetMQTTFromSupervisorContext(ctx)
+}
+
+// GetMQTTFromSupervisorContext fetches the MQTT config from the Home Assistant
+// Supervisor API, bounded by ctx instead of a fixed timeout.
+func GetMQTTFromSupervisorContext(ctx context.Context) (*MQTTConfig, error) {
 	token := os.Getenv("SUPERVISOR_TOKEN")
 	if token == "" {
 		return nil, ErrSupervisorNoToken
 	}
 
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+	return fetchMQTTConfig(ctx, http.DefaultClient, supervisorMQTTURL, token)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, supervisorMQTTURL, http.NoBody)
+// fetchMQTTConfig reads the Supervisor's MQTT service description. The client
+// and URL are parameters so tests need neither a package global nor the
+// production endpoint.
+func fetchMQTTConfig(ctx context.Context, client *http.Client, url, token string) (*MQTTConfig, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -67,7 +84,7 @@ func GetMQTTFromSupervisor() (*MQTTConfig, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSupervisorErrorBody))
 		if err != nil {
 			return nil, fmt.Errorf("supervisor API returned status %d and failed to read response body: %w", resp.StatusCode, err)
 		}

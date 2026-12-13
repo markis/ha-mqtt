@@ -40,10 +40,29 @@ type TLSConfig struct {
 }
 
 // HomeAssistantConfig holds Home Assistant integration settings.
+//
+// Enabled is a pointer so that "unset" and "explicitly disabled" are
+// distinguishable: a config decoded from a file gets the struct-tag default,
+// while a hand-built config, where that default never runs, is still enabled
+// through IsEnabled. A plain bool would silently read as disabled in the
+// hand-built case and skip the status subscription.
 type HomeAssistantConfig struct {
-	Enabled         bool   `json:"enabled"          yaml:"enabled"          default:"true"`
+	Enabled         *bool  `json:"enabled"          yaml:"enabled"          default:"true"`
 	DiscoveryPrefix string `json:"discovery_prefix" yaml:"discovery_prefix" default:"homeassistant"`
 	StatusTopic     string `json:"status_topic"     yaml:"status_topic"     default:"homeassistant/status"`
+}
+
+// IsEnabled reports whether the Home Assistant integration is enabled. An
+// unset Enabled means enabled, so a hand-built config matches the struct-tag
+// default that a decoded config receives.
+func (c HomeAssistantConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Bool returns a pointer to value, for pointer-typed settings such as
+// HomeAssistantConfig.Enabled.
+func Bool(value bool) *bool {
+	return &value
 }
 
 // MQTTConfig holds MQTT broker and Home Assistant integration settings.

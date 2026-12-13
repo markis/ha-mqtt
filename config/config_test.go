@@ -130,8 +130,8 @@ devices:
 	if config.MQTT.HomeAssistant.StatusTopic != DefaultHomeAssistantStatusTopic {
 		t.Errorf("StatusTopic = %q, want %q", config.MQTT.HomeAssistant.StatusTopic, DefaultHomeAssistantStatusTopic)
 	}
-	if !config.MQTT.HomeAssistant.Enabled {
-		t.Error("HomeAssistant.Enabled = false, want the struct-tag default true")
+	if !config.MQTT.HomeAssistant.IsEnabled() {
+		t.Error("HomeAssistant.IsEnabled() = false, want the struct-tag default true")
 	}
 	if config.Devices[0].Name != "Custom" {
 		t.Errorf("device name = %q, want Custom", config.Devices[0].Name)
@@ -203,6 +203,42 @@ func TestSetDefaults(t *testing.T) {
 	}
 	if config.HomeAssistant.StatusTopic != DefaultHomeAssistantStatusTopic {
 		t.Errorf("StatusTopic = %q", config.HomeAssistant.StatusTopic)
+	}
+}
+
+func TestLoadExplicitlyDisablesHomeAssistant(t *testing.T) {
+	path := writeConfig(t, "options.json", `{"mqtt": {"homeassistant": {"enabled": false}}}`)
+
+	config := &testConfig{}
+	if err := Load(path, config); err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+
+	if config.MQTT.HomeAssistant.IsEnabled() {
+		t.Error("HomeAssistant.IsEnabled() = true, want false from the config file")
+	}
+}
+
+func TestHandBuiltConfigEnablesHomeAssistant(t *testing.T) {
+	// bridge.New and NewWithClient explicitly support hand-built configs,
+	// where the struct-tag default never runs. An unset Enabled must mean
+	// enabled there too, or the bridge silently skips the status
+	// subscription and never refreshes discovery after a Home Assistant
+	// restart.
+	config := &MQTTConfig{}
+	config.SetDefaults(testBaseTopic)
+
+	if !config.HomeAssistant.IsEnabled() {
+		t.Error("HomeAssistant.IsEnabled() = false for a hand-built config, want true")
+	}
+}
+
+func TestSetDefaultsKeepsDisabledHomeAssistant(t *testing.T) {
+	haConfig := &MQTTConfig{HomeAssistant: HomeAssistantConfig{Enabled: Bool(false)}}
+	haConfig.SetDefaults(testBaseTopic)
+
+	if haConfig.HomeAssistant.IsEnabled() {
+		t.Error("SetDefaults() re-enabled an explicitly disabled Home Assistant integration")
 	}
 }
 

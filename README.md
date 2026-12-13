@@ -161,8 +161,8 @@ return app.Run()
 - State, attributes and discovery messages are retained, so a restarted Home
   Assistant sees the last known values.
 - `HomeAssistant.Enabled` gates the status subscription and automatic refresh.
-  `GetMQTTFromSupervisor` enables it, because the Supervisor only exists
-  inside Home Assistant.
+  An unset `Enabled` means enabled, so a hand-built `MQTTConfig` behaves the
+  same as a decoded file; `config.Bool(false)` opts out.
 
 ## Migrating from the duplicated `internal` packages
 

@@ -48,6 +48,14 @@ var ErrMarshalPayload = errors.New("failed to marshal discovery payload")
 
 // Payload is a Home Assistant MQTT discovery message, published retained to a
 // device's discovery config topic.
+//
+// Extra is merged into the marshaled payload and takes precedence over the
+// typed fields, so an application can send root-level fields this struct does
+// not model yet, for example the list form of availability:
+//
+//	Extra: map[string]any{"availability": []map[string]string{
+//		{"topic": "bridge/status", "payload_available": "online"},
+//	}}
 type Payload struct {
 	Device            DeviceInfo           `json:"device"`
 	Origin            OriginInfo           `json:"origin"`
@@ -55,6 +63,12 @@ type Payload struct {
 	StateTopic        string               `json:"state_topic"`
 	AvailabilityTopic string               `json:"availability_topic"`
 	QoS               int                  `json:"qos"`
+	Extra             map[string]any       `json:"-"`
+}
+
+// MarshalJSON merges Extra into the payload root.
+func (p Payload) MarshalJSON() ([]byte, error) {
+	return marshalWithExtra(payloadAlias(p), p.Extra)
 }
 
 // DeviceInfo represents the device information in HA discovery.
@@ -138,6 +152,7 @@ func (c Component) MarshalJSON() ([]byte, error) {
 type (
 	deviceInfoAlias DeviceInfo
 	componentAlias  Component
+	payloadAlias    Payload
 )
 
 // marshalWithExtra marshals value and merges extra over its object form.
@@ -313,6 +328,13 @@ func (b *Builder) WithTopics(baseTopic string) *Builder {
 // WithQoS overrides the QoS advertised to Home Assistant.
 func (b *Builder) WithQoS(qos int) *Builder {
 	b.payload.QoS = qos
+	return b
+}
+
+// WithExtra merges extra root-level fields into the payload, taking precedence
+// over the modeled fields. It replaces a previously set map.
+func (b *Builder) WithExtra(extra map[string]any) *Builder {
+	b.payload.Extra = extra
 	return b
 }
 

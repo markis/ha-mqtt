@@ -305,6 +305,12 @@ func (r *Runner[M]) handleSourceStopped(ctx context.Context) {
 
 // handlePeriodicCheck runs sleep mode and the health check.
 func (r *Runner[M]) handlePeriodicCheck(ctx context.Context) {
+	if isDone(ctx) {
+		// A tick can race with cancellation in the caller's select; shutting
+		// down must not stop the source a second time by entering sleep again.
+		return
+	}
+
 	if r.shouldSleep() {
 		if err := r.enterSleepMode(ctx); err != nil {
 			r.logger.Error("Error during sleep mode", "error", err)

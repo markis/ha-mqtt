@@ -438,6 +438,27 @@ func TestRunLoopIgnoresClosedChannels(t *testing.T) {
 	}
 }
 
+func TestPeriodicCheckDoesNotSleepAfterCancellation(t *testing.T) {
+	// A tick can win the select against ctx.Done. The check must not enter
+	// sleep mode then, or shutdown stops the source a second time.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+		ShouldSleep:   func() bool { return true },
+		SleepFor:      time.Second,
+	})
+
+	runner.handlePeriodicCheck(ctx)
+
+	if _, stops := source.counts(); stops != 0 {
+		t.Errorf("stops = %d, want 0 after cancellation", stops)
+	}
+}
+
 func TestEnsureRunningDoesNotStartAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

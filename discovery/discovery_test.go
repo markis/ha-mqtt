@@ -309,6 +309,58 @@ func TestPayloadJSONRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMinimalPayloadOmitsEmptyOptionalFields(t *testing.T) {
+	// Home Assistant validates origin.support_url as a URL, so an empty
+	// string is not merely noise: it fails discovery. Empty device metadata
+	// also shows up as blank entries in the device registry.
+	payload := Payload{
+		Device: DeviceInfo{Identifiers: "csi_aa_bb_cc_dd_ee_ff", Name: deviceName},
+		Origin: OriginInfo{Name: testOriginName},
+		Components: map[string]Component{
+			"aa_bb_cc_dd_ee_ff_reading": {
+				Platform:      PlatformSensor,
+				ValueTemplate: ValueTemplate("reading"),
+				UniqueID:      "aa_bb_cc_dd_ee_ff_reading",
+			},
+		},
+		StateTopic: StateTopic(testBaseTopic, testDeviceID),
+	}
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("Failed to marshal Payload: %v", err)
+	}
+
+	var decoded struct {
+		Device     map[string]any            `json:"device"`
+		Origin     map[string]any            `json:"origin"`
+		Components map[string]map[string]any `json:"components"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal Payload: %v", err)
+	}
+
+	for _, key := range []string{"manufacturer", "model", "sw_version", "serial_number", "hw_version"} {
+		if _, ok := decoded.Device[key]; ok {
+			t.Errorf("device.%s should be omitted when empty", key)
+		}
+	}
+
+	for _, key := range []string{"sw_version", "support_url"} {
+		if _, ok := decoded.Origin[key]; ok {
+			t.Errorf("origin.%s should be omitted when empty", key)
+		}
+	}
+
+	component, ok := decoded.Components["aa_bb_cc_dd_ee_ff_reading"]
+	if !ok {
+		t.Fatal("component aa_bb_cc_dd_ee_ff_reading missing from the payload")
+	}
+	if _, ok := component["name"]; ok {
+		t.Error("component.name should be omitted when empty")
+	}
+}
+
 func TestComponentJSONOmitEmpty(t *testing.T) {
 	component := Component{
 		Platform:      PlatformSensor,

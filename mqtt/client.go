@@ -266,6 +266,10 @@ func (c *PahoClient) IsConnected() bool {
 // instead of letting Paho store the message and block the caller for
 // RequestTimeout. A publish that does time out returns ErrBrokerTimeout, which
 // means the outcome is unknown rather than "not delivered".
+//
+// A nil payload is JSON-encoded as "null". To clear a retained message, pass an
+// empty []byte; bridge.RemoveDiscovery and bridge.RemoveState do that for the
+// device topics.
 func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) error {
 	if !c.client.IsConnected() {
 		return fmt.Errorf("failed to publish to topic %s: %w", topic, ErrNotConnected)

@@ -296,6 +296,38 @@ func (b *Bridge) PublishDiscovery(deviceID string, payload discovery.Payload) er
 	return nil
 }
 
+// RemoveDiscovery clears a device's retained discovery payload, so Home
+// Assistant removes the device and its entities from the registry. It does not
+// touch the state or attributes topics; call RemoveState for those.
+func (b *Bridge) RemoveDiscovery(deviceID string) error {
+	topic := discovery.ConfigTopic(b.mqttConfig.HomeAssistant.DiscoveryPrefix, deviceID)
+	if err := b.clearRetained(topic); err != nil {
+		return fmt.Errorf("failed to remove discovery for %s: %w", deviceID, err)
+	}
+
+	b.logger.Debug("Removed discovery", "device", deviceID, "topic", topic)
+	return nil
+}
+
+// RemoveState clears a device's retained state and attributes payloads. Call it
+// with RemoveDiscovery when a device is dropped from the application's config;
+// otherwise Home Assistant keeps showing the last retained values.
+func (b *Bridge) RemoveState(deviceID string) error {
+	topics := []string{
+		discovery.StateTopic(b.mqttConfig.BaseTopic, deviceID),
+		discovery.AttributesTopic(b.mqttConfig.BaseTopic, deviceID),
+	}
+
+	for _, topic := range topics {
+		if err := b.clearRetained(topic); err != nil {
+			return fmt.Errorf("failed to clear state of %s: %w", deviceID, err)
+		}
+	}
+
+	b.logger.Debug("Removed state", "device", deviceID)
+	return nil
+}
+
 // MarkActivity touches the health check file, if one is configured.
 func (b *Bridge) MarkActivity() error {
 	if err := b.healthCheck.Touch(); err != nil {
@@ -316,6 +348,13 @@ func (b *Bridge) publish(topic string, payload any) error {
 	}
 
 	return nil
+}
+
+// clearRetained publishes an empty retained payload, which is how MQTT deletes
+// a retained message. An empty byte slice is the only accident-proof way to
+// express it: a nil payload would be JSON-encoded as "null".
+func (b *Bridge) clearRetained(topic string) error {
+	return b.publish(topic, []byte{})
 }
 
 // onConnect re-asserts availability and re-establishes the Home Assistant

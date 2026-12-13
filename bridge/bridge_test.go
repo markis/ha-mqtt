@@ -560,6 +560,68 @@ func TestPublishFailureSkipsHealthCheck(t *testing.T) {
 	}
 }
 
+func TestRemoveDiscoveryClearsRetainedConfigTopic(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	if err := bridge.RemoveDiscovery(testDeviceID); err != nil {
+		t.Fatalf("RemoveDiscovery() failed: %v", err)
+	}
+
+	topic := discovery.ConfigTopic(config.DefaultDiscoveryPrefix, testDeviceID)
+	publications := client.publications(topic)
+	if len(publications) != 1 {
+		t.Fatalf("got %d publishes to %s, want 1", len(publications), topic)
+	}
+
+	entry := publications[0]
+	if !entry.retain {
+		t.Error("discovery removal was not retained")
+	}
+	payload, ok := entry.payload.([]byte)
+	if !ok || len(payload) != 0 {
+		t.Errorf("payload = %T(%v), want an empty byte slice", entry.payload, entry.payload)
+	}
+}
+
+func TestRemoveStateClearsStateAndAttributesTopics(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	if err := bridge.RemoveState(testDeviceID); err != nil {
+		t.Fatalf("RemoveState() failed: %v", err)
+	}
+
+	for _, topic := range []string{
+		discovery.StateTopic(testBaseTopic, testDeviceID),
+		discovery.AttributesTopic(testBaseTopic, testDeviceID),
+	} {
+		publications := client.publications(topic)
+		if len(publications) != 1 {
+			t.Fatalf("got %d publishes to %s, want 1", len(publications), topic)
+		}
+		if !publications[0].retain {
+			t.Errorf("%s was not cleared with a retained message", topic)
+		}
+		if payload, ok := publications[0].payload.([]byte); !ok || len(payload) != 0 {
+			t.Errorf("%s payload = %T(%v), want an empty byte slice", topic, publications[0].payload, publications[0].payload)
+		}
+	}
+}
+
+func TestRemoveWrapsPublishErrors(t *testing.T) {
+	client := newFakeClient()
+	client.publishErr = errBrokerDown
+	bridge := newTestBridge(t, client, Options{})
+
+	if err := bridge.RemoveDiscovery(testDeviceID); !errors.Is(err, errBrokerDown) {
+		t.Errorf("RemoveDiscovery() error = %v, want %v", err, errBrokerDown)
+	}
+	if err := bridge.RemoveState(testDeviceID); !errors.Is(err, errBrokerDown) {
+		t.Errorf("RemoveState() error = %v, want %v", err, errBrokerDown)
+	}
+}
+
 func TestStopPublishesOfflineAndDisconnects(t *testing.T) {
 	client := newFakeClient()
 	bridge := newTestBridge(t, client, Options{})

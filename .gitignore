@@ -1,0 +1,4 @@
+coverage.*
+
+# codegraph index (local tooling)
+.codegraph/

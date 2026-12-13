@@ -1,0 +1,446 @@
+package bridge
+
+import (
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/markis/ha-mqtt/config"
+	"github.com/markis/ha-mqtt/discovery"
+	"github.com/markis/ha-mqtt/healthcheck"
+	"github.com/markis/ha-mqtt/mqtt"
+)
+
+const (
+	testBaseTopic  = "csi"
+	testDeviceID   = "AA:BB:CC:DD:EE:FF"
+	testStatusPath = "csi/status"
+
+	objectIDReading = "reading"
+)
+
+// errBrokerDown simulates a publish failure; static for err113.
+var errBrokerDown = errors.New("broker down")
+
+// publish records one outgoing message.
+type publish struct {
+	topic   string
+	payload any
+	qos     byte
+	retain  bool
+}
+
+// fakeClient is an in-memory mqtt.Client.
+type fakeClient struct {
+	mu sync.Mutex
+
+	publishes      []publish
+	subscriptions  map[string]mqtt.MessageHandler
+	onConnect      mqtt.ConnectHandler
+	onLost         mqtt.ConnectionLostHandler
+	connected      bool
+	connectErr     error
+	publishErr     error
+	subscribeErr   error
+	disconnectCall int
+}
+
+func newFakeClient() *fakeClient {
+	return &fakeClient{
+		subscriptions: make(map[string]mqtt.MessageHandler),
+		connected:     true,
+	}
+}
+
+func (f *fakeClient) Connect() error {
+	if f.connectErr != nil {
+		return f.connectErr
+	}
+	f.mu.Lock()
+	f.connected = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeClient) Disconnect() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connected = false
+	f.disconnectCall++
+}
+
+func (f *fakeClient) IsConnected() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connected
+}
+
+func (f *fakeClient) Publish(topic string, payload any, qos byte, retain bool) error {
+	if f.publishErr != nil {
+		return f.publishErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publishes = append(f.publishes, publish{topic: topic, payload: payload, qos: qos, retain: retain})
+	return nil
+}
+
+func (f *fakeClient) Subscribe(topic string, _ byte, handler mqtt.MessageHandler) error {
+	if f.subscribeErr != nil {
+		return f.subscribeErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subscriptions[topic] = handler
+	return nil
+}
+
+func (f *fakeClient) Unsubscribe(topic string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.subscriptions, topic)
+	return nil
+}
+
+func (f *fakeClient) SetOnConnectHandler(handler mqtt.ConnectHandler) {
+	f.onConnect = handler
+}
+
+func (f *fakeClient) SetOnConnectionLostHandler(handler mqtt.ConnectionLostHandler) {
+	f.onLost = handler
+}
+
+// publications returns the recorded messages for a topic.
+func (f *fakeClient) publications(topic string) []publish {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var matches []publish
+	for _, entry := range f.publishes {
+		if entry.topic == topic {
+			matches = append(matches, entry)
+		}
+	}
+	return matches
+}
+
+// subscription returns the handler registered for a topic.
+func (f *fakeClient) subscription(topic string) mqtt.MessageHandler {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.subscriptions[topic]
+}
+
+// newTestBridge builds a Bridge around a fake client with the Home Assistant
+// integration enabled unless the caller overrides it through opts.
+func newTestBridge(t *testing.T, client *fakeClient, opts Options) *Bridge {
+	t.Helper()
+
+	if opts.MQTT.BaseTopic == "" {
+		opts.MQTT.BaseTopic = testBaseTopic
+	}
+	opts.MQTT.HomeAssistant.Enabled = true
+	opts.Logger = slog.New(slog.DiscardHandler)
+
+	bridge, err := NewWithClient(client, opts)
+	if err != nil {
+		t.Fatalf("NewWithClient() failed: %v", err)
+	}
+
+	return bridge
+}
+
+func TestNewRequiresBaseTopic(t *testing.T) {
+	_, err := NewWithClient(newFakeClient(), Options{})
+	if !errors.Is(err, ErrBaseTopicRequired) {
+		t.Fatalf("NewWithClient() error = %v, want %v", err, ErrBaseTopicRequired)
+	}
+}
+
+func TestNewDefaultsQoS(t *testing.T) {
+	bridge := newTestBridge(t, newFakeClient(), Options{})
+
+	if bridge.qos != discovery.DefaultQoS {
+		t.Errorf("qos = %d, want %d", bridge.qos, discovery.DefaultQoS)
+	}
+}
+
+func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	if client.subscription(config.DefaultHomeAssistantStatusTopic) == nil {
+		t.Fatal("Start() did not subscribe to the Home Assistant status topic")
+	}
+
+	online := client.publications(testStatusPath)
+	if len(online) != 1 {
+		t.Fatalf("got %d availability publishes, want 1", len(online))
+	}
+	if online[0].payload != AvailabilityOnline {
+		t.Errorf("payload = %v, want %q", online[0].payload, AvailabilityOnline)
+	}
+	if !online[0].retain || online[0].qos != discovery.DefaultQoS {
+		t.Errorf("availability not retained at QoS %d: %+v", discovery.DefaultQoS, online[0])
+	}
+}
+
+func TestStartSkipsSubscriptionWhenHomeAssistantDisabled(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+	bridge.mqttConfig.HomeAssistant.Enabled = false
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	if client.subscription(config.DefaultHomeAssistantStatusTopic) != nil {
+		t.Error("Start() subscribed to the status topic with the integration disabled")
+	}
+}
+
+func TestStartWithoutClientFails(t *testing.T) {
+	bridge := newTestBridge(t, newFakeClient(), Options{})
+	bridge.client = nil
+
+	if err := bridge.Start(); !errors.Is(err, ErrNoClient) {
+		t.Fatalf("Start() error = %v, want %v", err, ErrNoClient)
+	}
+}
+
+func TestConnectReassertsAvailabilityAndRefreshesDiscovery(t *testing.T) {
+	client := newFakeClient()
+
+	var refreshes int
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() { refreshes++ },
+	})
+
+	if bridge.Client() != client {
+		t.Fatal("Client() did not return the injected client")
+	}
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	// Start published "online" once; the connect handler publishes it again
+	// because a broker reconnect can arrive after the last will.
+	client.onConnect()
+
+	if len(client.publications(testStatusPath)) != 2 {
+		t.Errorf("got %d availability publishes, want 2", len(client.publications(testStatusPath)))
+	}
+	if refreshes != 1 {
+		t.Errorf("refreshes = %d, want 1", refreshes)
+	}
+}
+
+func TestSetRefreshDiscoveryReplacesCallback(t *testing.T) {
+	client := newFakeClient()
+
+	var first, second int
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() { first++ },
+	})
+	bridge.SetRefreshDiscovery(func() { second++ })
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	client.onConnect()
+
+	if first != 0 {
+		t.Errorf("replaced callback ran %d times", first)
+	}
+	if second != 1 {
+		t.Errorf("replacement callback ran %d times, want 1", second)
+	}
+}
+
+func TestHomeAssistantStatusTriggersRefreshOnlyOnBirth(t *testing.T) {
+	client := newFakeClient()
+
+	var refreshes int
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() { refreshes++ },
+	})
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	handler := client.subscription(config.DefaultHomeAssistantStatusTopic)
+	if handler == nil {
+		t.Fatal("no status subscription")
+	}
+
+	handler(config.DefaultHomeAssistantStatusTopic, []byte(" online\n"))
+	if refreshes != 1 {
+		t.Errorf("refreshes after birth = %d, want 1", refreshes)
+	}
+
+	handler(config.DefaultHomeAssistantStatusTopic, []byte("offline"))
+	if refreshes != 1 {
+		t.Errorf("refreshes after will = %d, want 1", refreshes)
+	}
+}
+
+func TestPublishStateValuesFlattensPayload(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	lastSeen := time.Date(2024, time.January, 1, 12, 0, 0, 0, time.UTC)
+	values := map[string]any{"salt_remaining": 250}
+
+	if err := bridge.PublishStateValues(testDeviceID, values, lastSeen); err != nil {
+		t.Fatalf("PublishStateValues() failed: %v", err)
+	}
+
+	entries := client.publications("csi/aa_bb_cc_dd_ee_ff/state")
+	if len(entries) != 1 {
+		t.Fatalf("got %d state publishes, want 1", len(entries))
+	}
+
+	payload, ok := entries[0].payload.(map[string]any)
+	if !ok {
+		t.Fatalf("payload type = %T, want map[string]any", entries[0].payload)
+	}
+	if payload["salt_remaining"] != 250 {
+		t.Errorf("salt_remaining = %v, want 250", payload["salt_remaining"])
+	}
+	if payload["lastseen"] != "2024-01-01T12:00:00Z" {
+		t.Errorf("lastseen = %v", payload["lastseen"])
+	}
+	if _, nested := payload["values"]; nested {
+		t.Error("state payload must not nest values")
+	}
+	if !entries[0].retain {
+		t.Error("state publish must be retained")
+	}
+}
+
+func TestPublishAttributes(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	attributes := map[string]any{"last_seen": "2024-01-01T12:00:00Z"}
+	if err := bridge.PublishAttributes(testDeviceID, attributes); err != nil {
+		t.Fatalf("PublishAttributes() failed: %v", err)
+	}
+
+	entries := client.publications("csi/aa_bb_cc_dd_ee_ff/attributes")
+	if len(entries) != 1 {
+		t.Fatalf("got %d attribute publishes, want 1", len(entries))
+	}
+	if !entries[0].retain {
+		t.Error("attributes publish must be retained")
+	}
+}
+
+func TestPublishDiscovery(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	payload := discovery.NewBuilder(testDeviceID).
+		WithTopics(testBaseTopic).
+		AddEntities([]discovery.Entity{{ObjectID: objectIDReading, Name: "Reading", Platform: discovery.PlatformSensor}}, nil).
+		Build()
+
+	if err := bridge.PublishDiscovery(testDeviceID, payload); err != nil {
+		t.Fatalf("PublishDiscovery() failed: %v", err)
+	}
+
+	entries := client.publications("homeassistant/device/aa_bb_cc_dd_ee_ff/config")
+	if len(entries) != 1 {
+		t.Fatalf("got %d discovery publishes, want 1", len(entries))
+	}
+	if !entries[0].retain {
+		t.Error("discovery publish must be retained")
+	}
+	if _, ok := entries[0].payload.(discovery.Payload); !ok {
+		t.Errorf("payload type = %T, want discovery.Payload", entries[0].payload)
+	}
+}
+
+func TestPublishWrapsClientErrors(t *testing.T) {
+	client := newFakeClient()
+	client.publishErr = errBrokerDown
+
+	bridge := newTestBridge(t, client, Options{})
+
+	err := bridge.PublishState(testDeviceID, map[string]any{objectIDReading: 1})
+	if !errors.Is(err, client.publishErr) {
+		t.Fatalf("PublishState() error = %v, want the client error", err)
+	}
+}
+
+func TestPublishTouchesHealthCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "healthy")
+	health := healthcheck.New(path, slog.New(slog.DiscardHandler))
+
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{HealthCheck: health})
+
+	if err := bridge.PublishState(testDeviceID, map[string]any{objectIDReading: 1}); err != nil {
+		t.Fatalf("PublishState() failed: %v", err)
+	}
+
+	if err := bridge.MarkActivity(); err != nil {
+		t.Fatalf("MarkActivity() failed: %v", err)
+	}
+
+	if health.Path() != path {
+		t.Errorf("health check path = %q, want %q", health.Path(), path)
+	}
+}
+
+func TestStopPublishesOfflineAndDisconnects(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{})
+
+	bridge.Stop()
+
+	entries := client.publications(testStatusPath)
+	if len(entries) != 1 {
+		t.Fatalf("got %d availability publishes, want 1", len(entries))
+	}
+	if entries[0].payload != AvailabilityOffline {
+		t.Errorf("payload = %v, want %q", entries[0].payload, AvailabilityOffline)
+	}
+	if !entries[0].retain {
+		t.Error("offline availability must be retained")
+	}
+	if client.disconnectCall != 1 {
+		t.Errorf("Disconnect() calls = %d, want 1", client.disconnectCall)
+	}
+}
+
+func TestStopSkipsPublishWhenDisconnected(t *testing.T) {
+	client := newFakeClient()
+	client.connected = false
+
+	bridge := newTestBridge(t, client, Options{})
+	bridge.Stop()
+
+	if len(client.publications(testStatusPath)) != 0 {
+		t.Error("Stop() published availability on a disconnected client")
+	}
+	if client.disconnectCall != 1 {
+		t.Errorf("Disconnect() calls = %d, want 1", client.disconnectCall)
+	}
+}
+
+func TestStopWithoutClientIsNoOp(t *testing.T) {
+	bridge := newTestBridge(t, newFakeClient(), Options{})
+	bridge.client = nil
+
+	bridge.Stop()
+}

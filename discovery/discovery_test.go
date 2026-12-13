@@ -1,0 +1,358 @@
+package discovery
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const (
+	testDeviceID   = "AA:BB:CC:DD:EE:FF"
+	testLastSeen   = "2024-01-01T12:00:00Z"
+	testBaseTopic  = "csi"
+	testPrefix     = "homeassistant"
+	testOriginName = "testapp"
+
+	normalizedID  = "aa_bb_cc_dd_ee_ff"
+	saltRemaining = "salt_remaining"
+	deviceName    = "Water Softener"
+)
+
+func TestNormalizeID(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "mac address", input: "AA:BB:CC:DD:EE:FF", want: normalizedID},
+		{name: "already normalized", input: normalizedID, want: normalizedID},
+		{name: "numeric meter id", input: "12345678", want: "12345678"},
+		{name: "empty", input: "", want: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := NormalizeID(test.input); got != test.want {
+				t.Errorf("NormalizeID(%q) = %q, want %q", test.input, got, test.want)
+			}
+		})
+	}
+}
+
+func TestTopics(t *testing.T) {
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{
+			name: "config",
+			got:  ConfigTopic(testPrefix, testDeviceID),
+			want: "homeassistant/device/aa_bb_cc_dd_ee_ff/config",
+		},
+		{
+			name: "state",
+			got:  StateTopic(testBaseTopic, testDeviceID),
+			want: "csi/aa_bb_cc_dd_ee_ff/state",
+		},
+		{
+			name: "attributes",
+			got:  AttributesTopic(testBaseTopic, testDeviceID),
+			want: "csi/aa_bb_cc_dd_ee_ff/attributes",
+		},
+		{
+			name: "status",
+			got:  StatusTopic(testBaseTopic),
+			want: "csi/status",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.got != test.want {
+				t.Errorf("topic = %q, want %q", test.got, test.want)
+			}
+		})
+	}
+}
+
+func TestComponentKeyAndValueTemplate(t *testing.T) {
+	if got, want := ComponentKey(testDeviceID, saltRemaining), "aa_bb_cc_dd_ee_ff_salt_remaining"; got != want {
+		t.Errorf("ComponentKey() = %q, want %q", got, want)
+	}
+
+	if got, want := ValueTemplate(saltRemaining), "{{ value_json.salt_remaining }}"; got != want {
+		t.Errorf("ValueTemplate() = %q, want %q", got, want)
+	}
+}
+
+func TestStatePayloadTopLevel(t *testing.T) {
+	payload := StatePayload{
+		Values: map[string]any{
+			saltRemaining: 250,
+			"time":        "12:34:56",
+		},
+		LastSeen: testLastSeen,
+	}
+
+	data, err := json.Marshal(payload.TopLevel())
+	if err != nil {
+		t.Fatalf("Failed to marshal StatePayload: %v", err)
+	}
+
+	// Entity values must be flattened to the root: HA templates resolve
+	// value_json.values against the builtin dict method, not a key.
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal StatePayload: %v", err)
+	}
+
+	if got := decoded[saltRemaining]; got != float64(250) {
+		t.Errorf("salt_remaining = %v, want 250", got)
+	}
+	if got := decoded["time"]; got != "12:34:56" {
+		t.Errorf("time = %v, want 12:34:56", got)
+	}
+	if got := decoded["lastseen"]; got != testLastSeen {
+		t.Errorf("lastseen = %v, want %s", got, testLastSeen)
+	}
+	if _, has := decoded["values"]; has {
+		t.Error("State payload must not nest values under a \"values\" key")
+	}
+}
+
+func TestStatePayloadDoesNotMutateValues(t *testing.T) {
+	values := map[string]any{saltRemaining: 250}
+
+	payload := StatePayload{Values: values, LastSeen: testLastSeen}
+	payload.TopLevel()
+
+	if _, has := values["lastseen"]; has {
+		t.Error("TopLevel() must not write into the caller's values map")
+	}
+}
+
+// builderEntities is the entity table used by the Builder tests.
+func builderEntities() []Entity {
+	return []Entity{
+		{
+			ObjectID: saltRemaining,
+			Name:     "Salt Remaining",
+			Platform: PlatformSensor,
+			Unit:     "lb",
+			Icon:     "mdi:shaker",
+		},
+		{
+			ObjectID: "regen_active",
+			Name:     "Regenerating",
+			Platform: PlatformBinarySensor,
+			Icon:     "mdi:autorenew",
+		},
+	}
+}
+
+// overrideEntity applies the per-device settings an application injects.
+func overrideEntity(objectID string, component *Component) {
+	component.ExpireAfter = 3600
+	component.ForceUpdate = true
+	if objectID == saltRemaining {
+		component.Icon = "mdi:water"
+	}
+}
+
+// buildTestPayload assembles a payload exercising the Builder end to end.
+func buildTestPayload() Payload {
+	return NewBuilder(testDeviceID).
+		WithDevice(DeviceInfo{Name: deviceName}).
+		WithOrigin(OriginInfo{Name: testOriginName}).
+		WithTopics(testBaseTopic).
+		AddEntities(builderEntities(), overrideEntity).
+		AddLastSeen().
+		WithAttributesTopic(testBaseTopic, "regen_active").
+		Build()
+}
+
+func TestBuilderMetadata(t *testing.T) {
+	payload := buildTestPayload()
+
+	if payload.QoS != DefaultQoS {
+		t.Errorf("QoS = %d, want %d", payload.QoS, DefaultQoS)
+	}
+	if payload.StateTopic != "csi/aa_bb_cc_dd_ee_ff/state" {
+		t.Errorf("StateTopic = %q", payload.StateTopic)
+	}
+	if payload.AvailabilityTopic != "csi/status" {
+		t.Errorf("AvailabilityTopic = %q", payload.AvailabilityTopic)
+	}
+	if payload.Device.Name != deviceName || payload.Origin.Name != testOriginName {
+		t.Errorf("device/origin not propagated: %+v %+v", payload.Device, payload.Origin)
+	}
+
+	// Two entities plus last seen.
+	if len(payload.Components) != len(builderEntities())+1 {
+		t.Fatalf("got %d components, want %d", len(payload.Components), len(builderEntities())+1)
+	}
+}
+
+func TestBuilderEntities(t *testing.T) {
+	payload := buildTestPayload()
+
+	salt, ok := payload.Components["aa_bb_cc_dd_ee_ff_salt_remaining"]
+	if !ok {
+		t.Fatal("missing salt_remaining component")
+	}
+	if salt.Icon != "mdi:water" {
+		t.Errorf("override not applied, Icon = %q", salt.Icon)
+	}
+	if salt.ExpireAfter != 3600 || !salt.ForceUpdate {
+		t.Errorf("override not applied: %+v", salt)
+	}
+	if salt.UnitOfMeasurement != "lb" || salt.ValueTemplate != "{{ value_json.salt_remaining }}" {
+		t.Errorf("entity metadata not applied: %+v", salt)
+	}
+
+	regen, ok := payload.Components["aa_bb_cc_dd_ee_ff_regen_active"]
+	if !ok {
+		t.Fatal("missing regen_active component")
+	}
+	if regen.Platform != PlatformBinarySensor {
+		t.Errorf("Platform = %q, want %q", regen.Platform, PlatformBinarySensor)
+	}
+	if regen.JSONAttributesTopic != "csi/aa_bb_cc_dd_ee_ff/attributes" {
+		t.Errorf("JSONAttributesTopic = %q", regen.JSONAttributesTopic)
+	}
+
+	lastSeen, ok := payload.Components["aa_bb_cc_dd_ee_ff_lastseen"]
+	if !ok {
+		t.Fatal("missing lastseen component")
+	}
+	if lastSeen.DeviceClass != DeviceClassTimestamp || lastSeen.ValueTemplate != "{{ value_json.lastseen }}" {
+		t.Errorf("last seen component = %+v", lastSeen)
+	}
+	if lastSeen.JSONAttributesTopic != "" {
+		t.Error("last seen component must not carry the attributes topic")
+	}
+}
+
+func TestBuilderWithoutOverrideAndMissingAttributesTarget(t *testing.T) {
+	payload := NewBuilder(testDeviceID).
+		AddEntities([]Entity{{ObjectID: "reading", Name: "Reading", Platform: PlatformSensor}}, nil).
+		WithAttributesTopic(testBaseTopic, "does_not_exist").
+		Build()
+
+	if len(payload.Components) != 1 {
+		t.Fatalf("got %d components, want 1", len(payload.Components))
+	}
+
+	reading := payload.Components["aa_bb_cc_dd_ee_ff_reading"]
+	if reading.JSONAttributesTopic != "" {
+		t.Error("WithAttributesTopic must not attach a topic to a missing component")
+	}
+}
+
+func TestAddComponentAndQoS(t *testing.T) {
+	payload := NewBuilder(testDeviceID).
+		WithQoS(0).
+		AddComponent("reading", Component{Platform: PlatformSensor, ValueTemplate: ValueTemplate("reading")}).
+		Build()
+
+	if payload.QoS != 0 {
+		t.Errorf("QoS = %d, want 0", payload.QoS)
+	}
+	if _, ok := payload.Components["aa_bb_cc_dd_ee_ff_reading"]; !ok {
+		t.Error("AddComponent did not store the component under the device key")
+	}
+}
+
+func TestPayloadJSONRoundTrip(t *testing.T) {
+	payload := NewBuilder(testDeviceID).
+		WithDevice(DeviceInfo{
+			Identifiers:  "csi_aa_bb_cc_dd_ee_ff",
+			Name:         deviceName,
+			Manufacturer: "Test Mfg",
+			Model:        "Model X",
+			SWVersion:    "1.0.0",
+			SerialNumber: "AA:BB:CC:DD:EE:FF",
+			HWVersion:    "1.0",
+		}).
+		WithOrigin(OriginInfo{Name: testOriginName, SWVersion: "1.0.0", SupportURL: "https://example.invalid"}).
+		WithTopics(testBaseTopic).
+		AddEntities([]Entity{{
+			ObjectID: "reading",
+			Name:     "Reading",
+			Platform: PlatformSensor,
+		}}, nil).
+		AddLastSeen().
+		Build()
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("Failed to marshal Payload: %v", err)
+	}
+
+	var decoded Payload
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal Payload: %v", err)
+	}
+
+	if decoded.Device.Name != payload.Device.Name {
+		t.Errorf("device name = %q, want %q", decoded.Device.Name, payload.Device.Name)
+	}
+	if decoded.Origin.SupportURL != payload.Origin.SupportURL {
+		t.Errorf("support url = %q, want %q", decoded.Origin.SupportURL, payload.Origin.SupportURL)
+	}
+	if len(decoded.Components) != len(payload.Components) {
+		t.Errorf("got %d components, want %d", len(decoded.Components), len(payload.Components))
+	}
+	if decoded.QoS != payload.QoS {
+		t.Errorf("QoS = %d, want %d", decoded.QoS, payload.QoS)
+	}
+}
+
+func TestComponentJSONOmitEmpty(t *testing.T) {
+	component := Component{
+		Platform:      PlatformSensor,
+		Name:          "Test",
+		ValueTemplate: "{{ value }}",
+		UniqueID:      "test",
+	}
+
+	data, err := json.Marshal(component)
+	if err != nil {
+		t.Fatalf("Failed to marshal component: %v", err)
+	}
+
+	jsonStr := string(data)
+
+	for _, key := range []string{
+		"json_attributes_topic",
+		"device_class",
+		"state_class",
+		"unit_of_measurement",
+		"icon",
+		"expire_after",
+		"force_update",
+		"suggested_display_precision",
+	} {
+		if strings.Contains(jsonStr, `"`+key+`"`) {
+			t.Errorf("%s should be omitted when empty", key)
+		}
+	}
+}
+
+func TestComponentKeepsSuggestedDisplayPrecision(t *testing.T) {
+	component := Component{
+		Platform:                  PlatformSensor,
+		ValueTemplate:             "{{ value_json.present_flow }}",
+		SuggestedDisplayPrecision: 2,
+	}
+
+	data, err := json.Marshal(component)
+	if err != nil {
+		t.Fatalf("Failed to marshal component: %v", err)
+	}
+
+	if !strings.Contains(string(data), `"suggested_display_precision":2`) {
+		t.Errorf("suggested_display_precision missing from %s", data)
+	}
+}

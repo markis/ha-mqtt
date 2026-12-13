@@ -1,0 +1,10 @@
+# Tool pins for local development and CI.
+#
+# Single source of truth: `jdx/mise-action` in .github/workflows/go.yml installs
+# exactly these versions, so `make lint` and CI run the same golangci-lint
+# build. Bump the version here only — never in the workflow.
+#
+# NOTE: Dependabot manages the action refs, not these pins; Renovate's native
+# mise manager is what opens bump PRs for this file.
+[tools]
+golangci-lint = "2.16.0"

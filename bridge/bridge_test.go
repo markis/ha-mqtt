@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -179,6 +180,38 @@ func TestNewDefaultsQoS(t *testing.T) {
 
 	if bridge.qos != discovery.DefaultQoS {
 		t.Errorf("qos = %d, want %d", bridge.qos, discovery.DefaultQoS)
+	}
+}
+
+func TestNewAcceptsQoSZero(t *testing.T) {
+	client := newFakeClient()
+	bridge := newTestBridge(t, client, Options{QoS: QoSLevel(0)})
+
+	if bridge.qos != 0 {
+		t.Fatalf("qos = %d, want 0", bridge.qos)
+	}
+
+	if err := bridge.PublishAvailability(AvailabilityOnline); err != nil {
+		t.Fatalf("PublishAvailability() failed: %v", err)
+	}
+
+	online := client.publications(testStatusPath)
+	if len(online) != 1 || online[0].qos != 0 {
+		t.Fatalf("availability publishes = %+v, want one at QoS 0", online)
+	}
+}
+
+func TestNewRejectsInvalidQoS(t *testing.T) {
+	for _, qos := range []byte{3, 42, 255} {
+		t.Run(strconv.Itoa(int(qos)), func(t *testing.T) {
+			_, err := NewWithClient(newFakeClient(), Options{
+				MQTT: config.MQTTConfig{BaseTopic: testBaseTopic},
+				QoS:  QoSLevel(qos),
+			})
+			if !errors.Is(err, ErrInvalidQoS) {
+				t.Fatalf("NewWithClient() error = %v, want %v", err, ErrInvalidQoS)
+			}
+		})
 	}
 }
 

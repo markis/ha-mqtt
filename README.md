@@ -202,11 +202,15 @@ var ErrConfigNotFound = haconfig.ErrConfigNotFound
 ## Development
 
 ```bash
-make test          # go test -v ./...
+make test          # go test -race -v ./... (includes in-process broker integration tests)
 make lint          # golangci-lint run (pinned by mise.toml)
 make fmt           # golangci-lint fmt
 make check-all     # fmt + lint + test
 ```
+
+The `mqtt` and `bridge` integration tests start an in-process
+[mochi-mqtt](https://github.com/mochi-mqtt/server) broker on a loopback port,
+so they need no external broker or hardware.
 
 ## License
 

@@ -54,24 +54,24 @@ type Payload struct {
 type DeviceInfo struct {
 	Identifiers  string `json:"identifiers"`
 	Name         string `json:"name"`
-	Manufacturer string `json:"manufacturer"`
-	Model        string `json:"model"`
-	SWVersion    string `json:"sw_version"`
-	SerialNumber string `json:"serial_number"`
-	HWVersion    string `json:"hw_version"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Model        string `json:"model,omitempty"`
+	SWVersion    string `json:"sw_version,omitempty"`
+	SerialNumber string `json:"serial_number,omitempty"`
+	HWVersion    string `json:"hw_version,omitempty"`
 }
 
 // OriginInfo represents the origin information in HA discovery.
 type OriginInfo struct {
 	Name       string `json:"name"`
-	SWVersion  string `json:"sw_version"`
-	SupportURL string `json:"support_url"`
+	SWVersion  string `json:"sw_version,omitempty"`
+	SupportURL string `json:"support_url,omitempty"`
 }
 
 // Component represents a single entity of a Home Assistant device.
 type Component struct {
 	Platform            string `json:"platform"`
-	Name                string `json:"name"`
+	Name                string `json:"name,omitempty"`
 	ValueTemplate       string `json:"value_template"`
 	UniqueID            string `json:"unique_id"`
 	JSONAttributesTopic string `json:"json_attributes_topic,omitempty"`

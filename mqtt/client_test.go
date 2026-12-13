@@ -21,13 +21,9 @@ func TestNewClientAppliesDefaultTimeouts(t *testing.T) {
 	config := &ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}
 	logger := slog.New(slog.DiscardHandler)
 
-	client, err := NewClient(config, logger)
+	pahoClient, err := NewClient(config, logger)
 	if err != nil {
 		t.Fatalf("NewClient() failed: %v", err)
-	}
-	pahoClient, ok := client.(*PahoClient)
-	if !ok {
-		t.Fatalf("NewClient() returned %T, want *PahoClient", client)
 	}
 
 	if pahoClient.config.RequestTimeout != DefaultRequestTimeout {
@@ -38,6 +34,68 @@ func TestNewClientAppliesDefaultTimeouts(t *testing.T) {
 	}
 	if pahoClient.config.KeepAlive != 60*time.Second {
 		t.Errorf("KeepAlive = %v, want 60s", pahoClient.config.KeepAlive)
+	}
+}
+
+func TestNewClientDoesNotMutateConfig(t *testing.T) {
+	config := &ClientConfig{Host: testHost, ClientID: testClientID}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	if config.Port != 0 || config.KeepAlive != 0 || config.ConnectTimeout != 0 || config.RequestTimeout != 0 {
+		t.Errorf("NewClient() mutated the caller's config: %+v", *config)
+	}
+
+	if client.config.Port != DefaultPort {
+		t.Errorf("client port = %d, want %d", client.config.Port, DefaultPort)
+	}
+}
+
+func TestNewClientDefaultsTLSPort(t *testing.T) {
+	config := &ClientConfig{Host: testHost, ClientID: testClientID, TLSEnabled: true}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	if client.config.Port != DefaultTLSPort {
+		t.Errorf("TLS client port = %d, want %d", client.config.Port, DefaultTLSPort)
+	}
+}
+
+func TestNewClientRejectsInvalidConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *ClientConfig
+		want   error
+	}{
+		{name: "nil config", config: nil, want: ErrNilConfig},
+		{name: "empty host", config: &ClientConfig{Port: 1883}, want: ErrHostRequired},
+		{name: "port too high", config: &ClientConfig{Host: testHost, Port: 70000}, want: ErrInvalidPort},
+		{name: "negative port", config: &ClientConfig{Host: testHost, Port: -1}, want: ErrInvalidPort},
+		{
+			name:   "certificate without key",
+			config: &ClientConfig{Host: testHost, Port: 8883, TLSEnabled: true, TLSCert: "client.crt"},
+			want:   ErrIncompleteTLSKeyPair,
+		},
+		{
+			name:   "key without certificate",
+			config: &ClientConfig{Host: testHost, Port: 8883, TLSEnabled: true, TLSKey: "client.key"},
+			want:   ErrIncompleteTLSKeyPair,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := NewClient(test.config, slog.New(slog.DiscardHandler))
+			if !errors.Is(err, test.want) {
+				t.Fatalf("NewClient() error = %v, want %v", err, test.want)
+			}
+		})
 	}
 }
 
@@ -107,14 +165,9 @@ func TestConnectionHandlersAreConcurrencySafe(t *testing.T) {
 	// meaningful under the race detector.
 	config := &ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}
 
-	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	pahoClient, err := NewClient(config, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewClient() failed: %v", err)
-	}
-
-	pahoClient, ok := client.(*PahoClient)
-	if !ok {
-		t.Fatalf("NewClient() returned %T, want *PahoClient", client)
 	}
 
 	var wg sync.WaitGroup

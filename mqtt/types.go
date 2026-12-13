@@ -15,7 +15,8 @@ type ConnectionLostHandler func(error)
 
 // ClientConfig represents MQTT client configuration.
 type ClientConfig struct {
-	Host     string
+	Host string
+	// Port defaults to DefaultPort, or DefaultTLSPort when TLSEnabled is set.
 	Port     int
 	Username string
 	Password string

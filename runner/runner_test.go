@@ -175,6 +175,80 @@ func TestNewWiresAcquisitionHealthCheck(t *testing.T) {
 	})
 }
 
+func TestHandleMessageTouchesHeartbeatOnlyOnSuccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "healthy")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("failed to create health check file: %v", err)
+	}
+
+	stale := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatalf("failed to age health check file: %v", err)
+	}
+
+	handlerErr := errMQTTDown
+	runner := newTestRunner(t, Options[int]{
+		Source:        newFakeSource[int](),
+		HandleMessage: func(int) error { return handlerErr },
+		HealthCheck:   healthcheck.New(path, slog.New(slog.DiscardHandler)),
+	})
+
+	runner.handleMessage(1)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("failed to stat health check file: %v", err)
+	}
+	if !info.ModTime().Equal(stale) {
+		t.Error("a failed HandleMessage touched the heartbeat, so the bridge looks healthy while every publish fails")
+	}
+
+	handlerErr = nil
+	runner.handleMessage(2)
+
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatalf("failed to stat health check file: %v", err)
+	}
+	if !info.ModTime().After(stale) {
+		t.Error("a successful HandleMessage did not touch the heartbeat")
+	}
+}
+
+func TestSleepModeKeepsHeartbeatFresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "healthy")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("failed to create health check file: %v", err)
+	}
+
+	stale := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatalf("failed to age health check file: %v", err)
+	}
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        newFakeSource[int](),
+		HandleMessage: func(int) error { return nil },
+		HealthCheck:   healthcheck.New(path, slog.New(slog.DiscardHandler)),
+		SleepFor:      100 * time.Millisecond,
+		CheckInterval: 10 * time.Millisecond,
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.enterSleepMode(t.Context()) }()
+
+	// Nothing else touches the file while the source is stopped, so the sleep
+	// itself must keep it fresh for health checks with a shorter threshold.
+	waitUntil(t, func() bool {
+		info, err := os.Stat(path)
+		return err == nil && info.ModTime().After(stale)
+	})
+
+	if err := waitFor(t, returned); err != nil {
+		t.Fatalf("enterSleepMode() error = %v, want nil", err)
+	}
+}
+
 func TestRunLoopHandlesMessages(t *testing.T) {
 	ctx := t.Context()
 
@@ -361,6 +435,27 @@ func TestRunLoopIgnoresClosedChannels(t *testing.T) {
 
 	if starts, stops := source.counts(); starts != 1 || stops != 0 {
 		t.Errorf("starts, stops = %d, %d, want 1, 0", starts, stops)
+	}
+}
+
+func TestPeriodicCheckDoesNotSleepAfterCancellation(t *testing.T) {
+	// A tick can win the select against ctx.Done. The check must not enter
+	// sleep mode then, or shutdown stops the source a second time.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+		ShouldSleep:   func() bool { return true },
+		SleepFor:      time.Second,
+	})
+
+	runner.handlePeriodicCheck(ctx)
+
+	if _, stops := source.counts(); stops != 0 {
+		t.Errorf("stops = %d, want 0 after cancellation", stops)
 	}
 }
 

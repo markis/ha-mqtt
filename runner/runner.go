@@ -24,6 +24,22 @@ import (
 // Options.CheckInterval is zero.
 const DefaultCheckInterval = 5 * time.Second
 
+// Restart backoff defaults. A source that starts and then fails immediately
+// (a dongle that enumerates and then errors, a radio that fails its first
+// scan) would otherwise be stopped and started unthrottled.
+const (
+	// DefaultRestartBackoff is the delay before the first restart when
+	// Options.RestartBackoff is zero.
+	DefaultRestartBackoff = time.Second
+	// DefaultRestartBackoffMax caps the doubled delay when
+	// Options.RestartBackoffMax is zero.
+	DefaultRestartBackoffMax = 30 * time.Second
+	// DefaultRestartStableAfter is how long a source must run before the next
+	// restart starts from the base delay again, when
+	// Options.RestartStableAfter is zero.
+	DefaultRestartStableAfter = time.Minute
+)
+
 // Errors returned by New.
 var (
 	// ErrSourceRequired is returned when Options.Source is nil.
@@ -92,6 +108,18 @@ type Options[M any] struct {
 	// CheckInterval is the period of the sleep and health ticker. Zero means
 	// DefaultCheckInterval.
 	CheckInterval time.Duration
+	// RestartBackoff is the delay before restarting a source that reported an
+	// error or stopped unexpectedly. It doubles after each consecutive restart
+	// up to RestartBackoffMax, and resets once the source has run for
+	// RestartStableAfter. Zero means DefaultRestartBackoff.
+	RestartBackoff time.Duration
+	// RestartBackoffMax caps RestartBackoff. Zero means
+	// DefaultRestartBackoffMax.
+	RestartBackoffMax time.Duration
+	// RestartStableAfter is how long a source must run before the next restart
+	// starts from RestartBackoff again. Zero means
+	// DefaultRestartStableAfter.
+	RestartStableAfter time.Duration
 }
 
 // Runner supervises a Source and drives the application main loop.
@@ -104,6 +132,11 @@ type Runner[M any] struct {
 	cancelMux sync.Mutex
 	cancel    context.CancelFunc
 	stopped   bool
+
+	// restartBackoff and startedAt are owned by the run loop goroutine, which
+	// is the only caller of restartSource and ensureRunning.
+	restartBackoff time.Duration
+	startedAt      time.Time
 
 	stopOnce sync.Once
 }
@@ -300,7 +333,7 @@ func (r *Runner[M]) handleSourceError(ctx context.Context, err error) error {
 		r.logger.Debug("Error stopping source", "error", stopErr)
 	}
 
-	return r.ensureRunning(ctx)
+	return r.restartSource(ctx)
 }
 
 // handleSourceStopped restarts the source unless the stop was the expected
@@ -312,7 +345,7 @@ func (r *Runner[M]) handleSourceStopped(ctx context.Context) error {
 
 	r.logger.Warn("Source stopped unexpectedly, restarting...")
 
-	return r.ensureRunning(ctx)
+	return r.restartSource(ctx)
 }
 
 // handlePeriodicCheck runs sleep mode and the health check.
@@ -328,11 +361,14 @@ func (r *Runner[M]) handlePeriodicCheck(ctx context.Context) error {
 			return fmt.Errorf("sleep mode failed: %w", err)
 		}
 
+		// Resuming after a planned sleep is not an error restart, so start
+		// immediately and let the next unintended stop start a fresh backoff.
+		r.restartBackoff = 0
 		return r.ensureRunning(ctx)
 	}
 
 	if !r.opts.Source.IsRunning() {
-		return r.ensureRunning(ctx)
+		return r.restartSource(ctx)
 	}
 
 	return nil
@@ -353,7 +389,71 @@ func (r *Runner[M]) ensureRunning(ctx context.Context) error {
 		return fmt.Errorf("failed to start source: %w", err)
 	}
 
+	r.startedAt = time.Now()
+
 	return nil
+}
+
+// restartSource waits out the restart backoff and then starts the source. The
+// delay doubles on every consecutive restart, capped by RestartBackoffMax, and
+// starts from RestartBackoff again once the source has been up for
+// RestartStableAfter, so a source that fails immediately cannot spin.
+func (r *Runner[M]) restartSource(ctx context.Context) error {
+	if isDone(ctx) {
+		return nil
+	}
+
+	if !r.startedAt.IsZero() && time.Since(r.startedAt) >= r.restartStableAfter() {
+		r.restartBackoff = 0
+	}
+
+	if r.restartBackoff == 0 {
+		r.restartBackoff = r.restartBackoffBase()
+	} else {
+		r.restartBackoff = min(r.restartBackoff*2, r.restartBackoffLimit())
+	}
+
+	r.logger.Warn("Waiting before restarting source", "delay", r.restartBackoff)
+
+	delayTimer := time.NewTimer(r.restartBackoff)
+	defer delayTimer.Stop()
+
+	select {
+	case <-delayTimer.C:
+	case <-ctx.Done():
+		return nil
+	}
+
+	return r.ensureRunning(ctx)
+}
+
+// restartBackoffBase returns the configured first restart delay or the default.
+func (r *Runner[M]) restartBackoffBase() time.Duration {
+	if r.opts.RestartBackoff > 0 {
+		return r.opts.RestartBackoff
+	}
+
+	return DefaultRestartBackoff
+}
+
+// restartBackoffLimit returns the configured cap on the restart delay, never
+// below the base delay.
+func (r *Runner[M]) restartBackoffLimit() time.Duration {
+	limit := DefaultRestartBackoffMax
+	if r.opts.RestartBackoffMax > 0 {
+		limit = r.opts.RestartBackoffMax
+	}
+
+	return max(limit, r.restartBackoffBase())
+}
+
+// restartStableAfter returns the uptime that resets the backoff, or the default.
+func (r *Runner[M]) restartStableAfter() time.Duration {
+	if r.opts.RestartStableAfter > 0 {
+		return r.opts.RestartStableAfter
+	}
+
+	return DefaultRestartStableAfter
 }
 
 // shouldSleep reports whether sleep mode applies and every device reported.

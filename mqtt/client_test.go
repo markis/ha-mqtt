@@ -190,6 +190,56 @@ func TestConnectTimeoutAbandonsTheAttempt(t *testing.T) {
 	}
 }
 
+func TestPublishFailsFastWhenDisconnected(t *testing.T) {
+	config := &ClientConfig{
+		Host:           testHost,
+		Port:           1883,
+		ClientID:       testClientID,
+		RequestTimeout: time.Hour,
+	}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	broker.connected = false
+	client.client = broker
+
+	start := time.Now()
+
+	err = client.Publish(testConcreteTopic, "state", 1, true)
+	if !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Publish() error = %v, want %v", err, ErrNotConnected)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Publish() took %v while disconnected, want an immediate error", elapsed)
+	}
+	if broker.publishCalls != 0 {
+		t.Errorf("Paho Publish calls = %d, want 0 while disconnected", broker.publishCalls)
+	}
+}
+
+func TestPublishSucceedsWhenConnected(t *testing.T) {
+	config := &ClientConfig{Host: testHost, Port: 1883, ClientID: testClientID}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	client.client = broker
+
+	if err := client.Publish(testConcreteTopic, "state", 1, true); err != nil {
+		t.Fatalf("Publish() error = %v, want nil", err)
+	}
+	if broker.publishCalls != 1 {
+		t.Errorf("Paho Publish calls = %d, want 1", broker.publishCalls)
+	}
+}
+
 func TestConnectionHandlersAreConcurrencySafe(t *testing.T) {
 	// Paho invokes the wrapped handlers from its own goroutines while the
 	// application installs replacements. Run both concurrently: this test is

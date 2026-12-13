@@ -59,7 +59,13 @@ var (
 	ErrConnectTimeout = errors.New("failed to connect to MQTT broker: timed out")
 	// ErrBrokerTimeout is returned when the broker does not acknowledge a
 	// publish, subscribe or unsubscribe within the configured RequestTimeout.
+	// A timed-out publish has an unknown outcome: Paho keeps the message in
+	// its store, so it may still be delivered after a reconnect.
 	ErrBrokerTimeout = errors.New("timed out waiting for the MQTT broker")
+	// ErrNotConnected is returned by Publish when the client is not connected.
+	// It fails fast instead of letting Paho queue the message and block the
+	// caller for RequestTimeout.
+	ErrNotConnected = errors.New("not connected to the MQTT broker")
 )
 
 // PahoClient wraps the Paho MQTT client.
@@ -244,10 +250,17 @@ func (c *PahoClient) IsConnected() bool {
 	return c.client.IsConnected()
 }
 
-// Publish publishes a message to the specified topic. An unacknowledged
-// publish returns ErrBrokerTimeout so callers do not mistake a stalled broker
-// for a successful delivery.
+// Publish publishes a message to the specified topic.
+//
+// It returns ErrNotConnected immediately when the broker is unreachable,
+// instead of letting Paho store the message and block the caller for
+// RequestTimeout. A publish that does time out returns ErrBrokerTimeout, which
+// means the outcome is unknown rather than "not delivered".
 func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) error {
+	if !c.client.IsConnected() {
+		return fmt.Errorf("failed to publish to topic %s: %w", topic, ErrNotConnected)
+	}
+
 	var payloadBytes []byte
 	var err error
 

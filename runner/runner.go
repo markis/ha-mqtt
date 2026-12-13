@@ -336,13 +336,15 @@ func (r *Runner[M]) handleSourceError(ctx context.Context, err error) error {
 	return r.restartSource(ctx)
 }
 
-// handleSourceStopped restarts the source unless the stop was the expected
-// one at the beginning of sleep mode.
+// handleSourceStopped restarts the source after an unexpected stop.
+//
+// The stop the runner requests for sleep mode is never observed here: the loop
+// is blocked inside enterSleepMode while it happens and re-fetches the source
+// channels afterwards. A done signal therefore always means the source stopped
+// on its own, even when every device has already reported; inferring a sleep
+// entry from ShouldSleep() masked such a crash as a normal sleep cycle and
+// delayed the restart by the whole SleepFor.
 func (r *Runner[M]) handleSourceStopped(ctx context.Context) error {
-	if r.shouldSleep() {
-		return nil // Expected stop for sleep mode
-	}
-
 	r.logger.Warn("Source stopped unexpectedly, restarting...")
 
 	return r.restartSource(ctx)

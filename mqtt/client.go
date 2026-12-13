@@ -80,9 +80,12 @@ type PahoClient struct {
 	onConnectionLost ConnectionLostHandler
 	handlersMux      sync.RWMutex
 
-	// Message handlers
-	messageHandlers    map[string]MessageHandler
-	messageHandlersMux sync.RWMutex
+	// subscriptions records the filters whose SUBSCRIBE the broker has
+	// acknowledged. Dispatch checks it to drop messages that a stale Paho
+	// callback delivers after a successful UNSUBSCRIBE; the handler itself is
+	// captured by the callback, so no per-message lookup is needed.
+	subscriptions    map[string]struct{}
+	subscriptionsMux sync.RWMutex
 }
 
 // NewClient creates a new MQTT client. The config is copied before defaults
@@ -98,9 +101,9 @@ func NewClient(config *ClientConfig, logger *slog.Logger) (*PahoClient, error) {
 	}
 
 	client := &PahoClient{
-		config:          cfg,
-		logger:          logger,
-		messageHandlers: make(map[string]MessageHandler),
+		config:        cfg,
+		logger:        logger,
+		subscriptions: make(map[string]struct{}),
 	}
 
 	// Configure TLS if enabled
@@ -288,21 +291,29 @@ func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) e
 }
 
 // Subscribe subscribes to a topic filter with a message handler.
+//
+// The filter is marked active before the SUBSCRIBE is sent, so a retained
+// message the broker delivers immediately after the SUBACK is not dropped,
+// and rolled back when the call fails.
 func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) error {
-	c.messageHandlersMux.Lock()
-	c.messageHandlers[topic] = handler
-	c.messageHandlersMux.Unlock()
-
 	c.logger.Debug("Subscribing to MQTT topic", "topic", topic, "qos", qos)
 
 	// Paho routes each message to the callback registered for the filter that
 	// matched it, so dispatch must key on the filter: msg.Topic() is the
-	// concrete published topic and never equals a wildcard filter.
+	// concrete published topic and never equals a wildcard filter. The
+	// callback captures the handler instead of looking it up per message.
+	existed := c.activate(topic)
+
 	token := c.client.Subscribe(topic, qos, func(_ mqtt.Client, msg mqtt.Message) {
-		c.dispatch(topic, msg)
+		c.dispatch(topic, handler, msg)
 	})
 
 	if err := waitForBroker(token, c.config.RequestTimeout); err != nil {
+		if !existed {
+			// A failed subscribe must not leave the filter active; a
+			// still-valid earlier subscription keeps it active instead.
+			c.deactivate(topic)
+		}
 		return fmt.Errorf("failed to subscribe to topic %s: %w", topic, err)
 	}
 
@@ -310,11 +321,10 @@ func (c *PahoClient) Subscribe(topic string, qos byte, handler MessageHandler) e
 }
 
 // Unsubscribe unsubscribes from a topic.
+//
+// The filter stays active until the broker confirms the UNSUBSCRIBE, so a
+// failed call keeps delivering messages instead of silently dropping them.
 func (c *PahoClient) Unsubscribe(topic string) error {
-	c.messageHandlersMux.Lock()
-	delete(c.messageHandlers, topic)
-	c.messageHandlersMux.Unlock()
-
 	c.logger.Debug("Unsubscribing from MQTT topic", "topic", topic)
 
 	token := c.client.Unsubscribe(topic)
@@ -322,7 +332,27 @@ func (c *PahoClient) Unsubscribe(topic string) error {
 		return fmt.Errorf("failed to unsubscribe from topic %s: %w", topic, err)
 	}
 
+	c.deactivate(topic)
+
 	return nil
+}
+
+// activate marks filter as subscribed and reports whether it already was.
+func (c *PahoClient) activate(filter string) bool {
+	c.subscriptionsMux.Lock()
+	defer c.subscriptionsMux.Unlock()
+
+	_, existed := c.subscriptions[filter]
+	c.subscriptions[filter] = struct{}{}
+
+	return existed
+}
+
+// deactivate marks filter as no longer subscribed.
+func (c *PahoClient) deactivate(filter string) {
+	c.subscriptionsMux.Lock()
+	delete(c.subscriptions, filter)
+	c.subscriptionsMux.Unlock()
 }
 
 // SetOnConnectHandler sets the handler for connect events.
@@ -401,20 +431,24 @@ func (c *PahoClient) onConnectionLostHandler(_ mqtt.Client, err error) {
 	}
 }
 
-// dispatch invokes the handler registered for the subscription filter that
-// matched msg. The handler receives the concrete topic msg was published to,
-// which differs from the filter for wildcard subscriptions.
-func (c *PahoClient) dispatch(filter string, msg mqtt.Message) {
-	c.messageHandlersMux.RLock()
-	handler, exists := c.messageHandlers[filter]
-	c.messageHandlersMux.RUnlock()
+// dispatch invokes handler when filter is still subscribed. The handler
+// receives the concrete topic msg was published to, which differs from the
+// filter for wildcard subscriptions.
+func (c *PahoClient) dispatch(filter string, handler MessageHandler, msg mqtt.Message) {
+	c.subscriptionsMux.RLock()
+	_, active := c.subscriptions[filter]
+	c.subscriptionsMux.RUnlock()
 
-	if exists && handler != nil {
+	if active && handler != nil {
 		handler(msg.Topic(), msg.Payload())
 	}
 }
 
 // defaultMessageHandler handles messages for topics without specific handlers.
 func (c *PahoClient) defaultMessageHandler(_ mqtt.Client, msg mqtt.Message) {
-	c.logger.Debug("Received unhandled MQTT message", "topic", msg.Topic())
+	// No subscription route matched, which usually means a topic was published
+	// to a wildcard subscription the application did not configure. Log it at
+	// warn level so the silent drop is visible; payloads may be sensitive, so
+	// only the size is logged.
+	c.logger.Warn("Received unhandled MQTT message", "topic", msg.Topic(), "bytes", len(msg.Payload()))
 }

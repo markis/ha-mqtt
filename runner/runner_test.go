@@ -286,8 +286,9 @@ func TestRunLoopRestartsAfterError(t *testing.T) {
 
 	source := newFakeSource[int]()
 	runner := newTestRunner(t, Options[int]{
-		Source:        source,
-		HandleMessage: func(int) error { return nil },
+		Source:         source,
+		HandleMessage:  func(int) error { return nil },
+		RestartBackoff: time.Millisecond,
 	})
 
 	go func() { _ = runner.runLoop(ctx) }()
@@ -310,8 +311,9 @@ func TestRunLoopRestartsAfterUnexpectedStop(t *testing.T) {
 
 	source := newFakeSource[int]()
 	runner := newTestRunner(t, Options[int]{
-		Source:        source,
-		HandleMessage: func(int) error { return nil },
+		Source:         source,
+		HandleMessage:  func(int) error { return nil },
+		RestartBackoff: time.Millisecond,
 	})
 
 	go func() { _ = runner.runLoop(ctx) }()
@@ -328,6 +330,90 @@ func TestRunLoopRestartsAfterUnexpectedStop(t *testing.T) {
 		starts, _ := source.counts()
 		return starts == 2
 	})
+}
+
+func TestRestartBackoffGrowsAndCaps(t *testing.T) {
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:             source,
+		HandleMessage:      func(int) error { return nil },
+		RestartBackoff:     5 * time.Millisecond,
+		RestartBackoffMax:  10 * time.Millisecond,
+		RestartStableAfter: time.Hour,
+	})
+
+	ctx := t.Context()
+
+	for attempt, want := range []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond} {
+		if err := runner.restartSource(ctx); err != nil {
+			t.Fatalf("restartSource() failed: %v", err)
+		}
+		if runner.restartBackoff != want {
+			t.Errorf("restart %d backoff = %v, want %v", attempt+1, runner.restartBackoff, want)
+		}
+	}
+}
+
+func TestRestartBackoffResetsAfterStableRun(t *testing.T) {
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:             source,
+		HandleMessage:      func(int) error { return nil },
+		RestartBackoff:     5 * time.Millisecond,
+		RestartBackoffMax:  time.Second,
+		RestartStableAfter: time.Minute,
+	})
+
+	// The previous run stayed up far longer than RestartStableAfter.
+	runner.restartBackoff = 500 * time.Millisecond
+	runner.startedAt = time.Now().Add(-2 * time.Hour)
+
+	if err := runner.restartSource(t.Context()); err != nil {
+		t.Fatalf("restartSource() failed: %v", err)
+	}
+	if runner.restartBackoff != 5*time.Millisecond {
+		t.Errorf("backoff after a stable run = %v, want the base 5ms", runner.restartBackoff)
+	}
+}
+
+func TestRunLoopThrottlesImmediateFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:             source,
+		HandleMessage:      func(int) error { return nil },
+		CheckInterval:      time.Hour,
+		RestartBackoff:     20 * time.Millisecond,
+		RestartBackoffMax:  20 * time.Millisecond,
+		RestartStableAfter: time.Hour,
+	})
+
+	go func() { _ = runner.runLoop(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	// The source keeps erroring immediately, like a dongle that enumerates and
+	// then fails. Without a backoff this restarts thousands of times.
+	go func() {
+		for {
+			select {
+			case source.errChan <- errDecoderFailed:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+
+	if starts, _ := source.counts(); starts > 10 {
+		t.Errorf("starts = %d in 120ms, want the restart backoff to throttle the loop", starts)
+	}
 }
 
 func TestRunLoopEntersSleepModeAndResumes(t *testing.T) {
@@ -631,8 +717,9 @@ func TestRunLoopReturnsWhenSourceCannotRestart(t *testing.T) {
 
 	source := newFakeSource[int]()
 	runner := newTestRunner(t, Options[int]{
-		Source:        source,
-		HandleMessage: func(int) error { return nil },
+		Source:         source,
+		HandleMessage:  func(int) error { return nil },
+		RestartBackoff: time.Millisecond,
 	})
 
 	returned := make(chan error, 1)

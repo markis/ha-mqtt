@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,12 +60,22 @@ func newFakeClient() *fakeClient {
 }
 
 func (f *fakeClient) Connect() error {
+	f.mu.Lock()
 	if f.connectErr != nil {
+		f.mu.Unlock()
 		return f.connectErr
 	}
-	f.mu.Lock()
 	f.connected = true
+	handler := f.onConnect
 	f.mu.Unlock()
+
+	// A real client invokes its connect handler as soon as the connection is
+	// up, before Connect returns. Call it without the lock held, since the
+	// handler publishes and subscribes.
+	if handler != nil {
+		handler()
+	}
+
 	return nil
 }
 
@@ -233,6 +244,33 @@ func TestSetRefreshDiscoveryIsConcurrencySafe(t *testing.T) {
 	wg.Wait()
 }
 
+func TestRefreshIsSerialized(t *testing.T) {
+	// onConnect and Home Assistant's birth message can both trigger a refresh;
+	// the callback must never run concurrently with itself.
+	client := newFakeClient()
+
+	var inFlight, overlaps atomic.Int32
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() {
+			if inFlight.Add(1) != 1 {
+				overlaps.Add(1)
+			}
+			time.Sleep(10 * time.Millisecond)
+			inFlight.Add(-1)
+		},
+	})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(bridge.refresh)
+	}
+	wg.Wait()
+
+	if overlaps.Load() != 0 {
+		t.Errorf("RefreshDiscovery overlapped %d times, want serialized invocations", overlaps.Load())
+	}
+}
+
 func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 	client := newFakeClient()
 	bridge := newTestBridge(t, client, Options{})
@@ -244,6 +282,9 @@ func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 	if client.statusSubscription() == nil {
 		t.Fatal("Start() did not subscribe to the Home Assistant status topic")
 	}
+	if got := client.subscriptionsCount(); got != 1 {
+		t.Errorf("subscribed %d times, want 1", got)
+	}
 
 	online := client.publications(testStatusPath)
 	if len(online) != 1 {
@@ -254,6 +295,31 @@ func TestStartPublishesOnlineAndSubscribes(t *testing.T) {
 	}
 	if !online[0].retain || online[0].qos != discovery.DefaultQoS {
 		t.Errorf("availability not retained at QoS %d: %+v", discovery.DefaultQoS, online[0])
+	}
+}
+
+func TestStartDoesNotDuplicateConnectWork(t *testing.T) {
+	// The connect handler already asserts availability, subscribes and
+	// refreshes. Start must not repeat any of it.
+	client := newFakeClient()
+
+	refreshes := 0
+	bridge := newTestBridge(t, client, Options{
+		RefreshDiscovery: func() { refreshes++ },
+	})
+
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	if got := len(client.publications(testStatusPath)); got != 1 {
+		t.Errorf("availability publishes = %d, want 1", got)
+	}
+	if got := client.subscriptionsCount(); got != 1 {
+		t.Errorf("subscribe calls = %d, want 1", got)
+	}
+	if refreshes != 1 {
+		t.Errorf("refreshes = %d, want 1", refreshes)
 	}
 }
 
@@ -303,15 +369,15 @@ func TestConnectReassertsAvailabilityAndRefreshesDiscovery(t *testing.T) {
 		t.Fatalf("Start() failed: %v", err)
 	}
 
-	// Start published "online" once; the connect handler publishes it again
-	// because a broker reconnect can arrive after the last will.
+	// Start's connect handler published "online" once; a later reconnect
+	// publishes it again because a broker disconnect can fire the last will.
 	client.onConnect()
 
 	if len(client.publications(testStatusPath)) != 2 {
 		t.Errorf("got %d availability publishes, want 2", len(client.publications(testStatusPath)))
 	}
-	if refreshes != 1 {
-		t.Errorf("refreshes = %d, want 1", refreshes)
+	if refreshes != 2 {
+		t.Errorf("refreshes = %d, want 2", refreshes)
 	}
 }
 
@@ -333,8 +399,8 @@ func TestSetRefreshDiscoveryReplacesCallback(t *testing.T) {
 	if first != 0 {
 		t.Errorf("replaced callback ran %d times", first)
 	}
-	if second != 1 {
-		t.Errorf("replacement callback ran %d times, want 1", second)
+	if second != 2 {
+		t.Errorf("replacement callback ran %d times, want 2", second)
 	}
 }
 
@@ -355,13 +421,13 @@ func TestHomeAssistantStatusTriggersRefreshOnlyOnBirth(t *testing.T) {
 	}
 
 	handler(config.DefaultHomeAssistantStatusTopic, []byte(" online\n"))
-	if refreshes != 1 {
-		t.Errorf("refreshes after birth = %d, want 1", refreshes)
+	if refreshes != 2 {
+		t.Errorf("refreshes after birth = %d, want 2 (connect plus birth)", refreshes)
 	}
 
 	handler(config.DefaultHomeAssistantStatusTopic, []byte("offline"))
-	if refreshes != 1 {
-		t.Errorf("refreshes after will = %d, want 1", refreshes)
+	if refreshes != 2 {
+		t.Errorf("refreshes after will = %d, want 2", refreshes)
 	}
 }
 
@@ -580,7 +646,7 @@ func TestSubscribeFailureIsNotFatal(t *testing.T) {
 	if got := client.subscriptionsCount(); got != 2 {
 		t.Errorf("subscribe attempts = %d, want 2", got)
 	}
-	if refreshes != 1 {
-		t.Errorf("refreshes = %d, want 1", refreshes)
+	if refreshes != 2 {
+		t.Errorf("refreshes = %d, want 2", refreshes)
 	}
 }

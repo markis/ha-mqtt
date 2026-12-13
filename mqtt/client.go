@@ -31,7 +31,7 @@ var (
 	// connection handshake within the configured ConnectTimeout.
 	ErrConnectTimeout = errors.New("failed to connect to MQTT broker: timed out")
 	// ErrBrokerTimeout is returned when the broker does not acknowledge a
-	// subscribe or unsubscribe within the configured RequestTimeout.
+	// publish, subscribe or unsubscribe within the configured RequestTimeout.
 	ErrBrokerTimeout = errors.New("timed out waiting for the MQTT broker")
 )
 
@@ -168,7 +168,9 @@ func (c *PahoClient) IsConnected() bool {
 	return c.client.IsConnected()
 }
 
-// Publish publishes a message to the specified topic.
+// Publish publishes a message to the specified topic. An unacknowledged
+// publish returns ErrBrokerTimeout so callers do not mistake a stalled broker
+// for a successful delivery.
 func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) error {
 	var payloadBytes []byte
 	var err error
@@ -189,14 +191,8 @@ func (c *PahoClient) Publish(topic string, payload any, qos byte, retain bool) e
 	c.logger.Debug("Publishing MQTT message", "topic", topic, "qos", qos, "retain", retain)
 
 	token := c.client.Publish(topic, qos, retain, payloadBytes)
-	if !token.WaitTimeout(c.config.RequestTimeout) {
-		// Timed out: the message is abandoned, not confirmed delivered. The
-		// next reading republishes fresh data, so this is logged, not fatal.
-		c.logger.Warn("MQTT publish timed out", "topic", topic, "timeout", c.config.RequestTimeout)
-		return nil
-	}
-	if token.Error() != nil {
-		return fmt.Errorf("failed to publish to topic %s: %w", topic, token.Error())
+	if err := waitForBroker(token, c.config.RequestTimeout); err != nil {
+		return fmt.Errorf("failed to publish to topic %s: %w", topic, err)
 	}
 
 	return nil

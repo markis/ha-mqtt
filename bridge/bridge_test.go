@@ -3,6 +3,7 @@ package bridge
 import (
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -419,6 +420,26 @@ func TestPublishTouchesHealthCheck(t *testing.T) {
 
 	if health.Path() != path {
 		t.Errorf("health check path = %q, want %q", health.Path(), path)
+	}
+}
+
+func TestPublishFailureSkipsHealthCheck(t *testing.T) {
+	// A timed-out publish must surface as an error and must not mark the
+	// service healthy: an unresponsive broker is not a working bridge.
+	path := filepath.Join(t.TempDir(), "healthy")
+	health := healthcheck.New(path, slog.New(slog.DiscardHandler))
+
+	client := newFakeClient()
+	client.publishErr = errBrokerDown
+
+	bridge := newTestBridge(t, client, Options{HealthCheck: health})
+
+	if err := bridge.PublishState(testDeviceID, map[string]any{objectIDReading: 1}); err == nil {
+		t.Fatal("PublishState() succeeded with a failing client, want error")
+	}
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("health check file exists after a failed publish (stat error: %v)", err)
 	}
 }
 

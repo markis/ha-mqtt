@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -83,4 +84,66 @@ func TestNewClientDefaultsNilLogger(t *testing.T) {
 	if client == nil {
 		t.Fatal("NewClient() returned a nil client")
 	}
+}
+
+// errBrokerRefused simulates a broker error on a token; static for err113.
+var errBrokerRefused = errors.New("connection refused")
+
+// fakeToken is a paho token that either completed or timed out.
+type fakeToken struct {
+	completed bool
+	err       error
+}
+
+func (f fakeToken) Wait() bool                     { return true }
+func (f fakeToken) WaitTimeout(time.Duration) bool { return f.completed }
+func (f fakeToken) Done() <-chan struct{}          { return nil }
+func (f fakeToken) Error() error                   { return f.err }
+
+func TestBrokerURL(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		port int
+		tls  bool
+		want string
+	}{
+		{name: "plaintext", host: testHost, port: 1883, want: "tcp://localhost:1883"},
+		{name: "tls", host: testHost, port: 8883, tls: true, want: "ssl://localhost:8883"},
+		{name: "ipv6 plaintext", host: "::1", port: 1883, want: "tcp://[::1]:1883"},
+		{name: "ipv6 tls", host: "2001:db8::1", port: 8883, tls: true, want: "ssl://[2001:db8::1]:8883"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := &ClientConfig{Host: test.host, Port: test.port, TLSEnabled: test.tls}
+			if got := brokerURL(config); got != test.want {
+				t.Errorf("brokerURL() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWaitForBroker(t *testing.T) {
+	t.Run("completed", func(t *testing.T) {
+		if err := waitForBroker(fakeToken{completed: true}, time.Second); err != nil {
+			t.Errorf("waitForBroker() = %v, want nil", err)
+		}
+	})
+
+	t.Run("broker error", func(t *testing.T) {
+		err := waitForBroker(fakeToken{completed: true, err: errBrokerRefused}, time.Second)
+		if !errors.Is(err, errBrokerRefused) {
+			t.Errorf("waitForBroker() = %v, want %v", err, errBrokerRefused)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		// A token that never completes must surface the timeout instead of
+		// returning nil as if the operation had succeeded.
+		err := waitForBroker(fakeToken{completed: false}, time.Second)
+		if !errors.Is(err, ErrBrokerTimeout) {
+			t.Errorf("waitForBroker() = %v, want %v", err, ErrBrokerTimeout)
+		}
+	})
 }

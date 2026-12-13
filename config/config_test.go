@@ -77,6 +77,34 @@ func TestLocateNoSearchPathExists(t *testing.T) {
 	}
 }
 
+func TestFileExists(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte(""), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "file", path: file, want: true},
+		{name: "directory", path: dir, want: false},
+		{name: "missing", path: filepath.Join(dir, "missing.yaml"), want: false},
+		// Stat fails with ENOTDIR, which must not panic on a nil FileInfo.
+		{name: "path component is a file", path: filepath.Join(file, "config.yaml"), want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := fileExists(test.path); got != test.want {
+				t.Errorf("fileExists(%q) = %v, want %v", test.path, got, test.want)
+			}
+		})
+	}
+}
+
 func TestLoadYAMLAppliesDefaults(t *testing.T) {
 	path := writeConfig(t, "config.yaml", `
 mqtt:

@@ -91,10 +91,11 @@ func ValidateVerbosity(level string) error {
 	return nil
 }
 
-// fileExists checks if a file exists and is readable.
+// fileExists reports whether path names an existing file rather than a
+// directory. Paths that cannot be inspected are treated as absent.
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	if err != nil {
 		return false
 	}
 	return !info.IsDir()

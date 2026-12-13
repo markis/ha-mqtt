@@ -1,6 +1,6 @@
 module github.com/markis/ha-mqtt
 
-go 1.25.5
+go 1.25.0
 
 require (
 	github.com/creasty/defaults v1.11.0

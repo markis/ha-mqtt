@@ -57,7 +57,7 @@ func TestTopics(t *testing.T) {
 		want string
 	}{
 		{
-			name: "config",
+			name: "discovery config",
 			got:  ConfigTopic(testPrefix, testDeviceID),
 			want: "homeassistant/device/aa_bb_cc_dd_ee_ff/config",
 		},
@@ -400,6 +400,135 @@ func TestMinimalPayloadOmitsEmptyOptionalFields(t *testing.T) {
 	}
 	if _, ok := component["name"]; ok {
 		t.Error("component.name should be omitted when empty")
+	}
+}
+
+func TestComponentSupportsExtendedFields(t *testing.T) {
+	enabled := false
+	component := Component{
+		Platform:               PlatformBinarySensor,
+		Name:                   "Pump",
+		ValueTemplate:          ValueTemplate("pump"),
+		UniqueID:               "dev_pump",
+		JSONAttributesTemplate: "{{ value_json.attributes }}",
+		EntityCategory:         "diagnostic",
+		EnabledByDefault:       &enabled,
+		PayloadOn:              "1",
+		PayloadOff:             "0",
+		CommandTopic:           "cmd/dev/pump",
+		Options:                []string{"auto", "manual"},
+		DefaultEntityID:        "binary_sensor.pump",
+	}
+
+	data, err := json.Marshal(component)
+	if err != nil {
+		t.Fatalf("Failed to marshal component: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal component: %v", err)
+	}
+
+	want := map[string]any{
+		"json_attributes_template": "{{ value_json.attributes }}",
+		"entity_category":          "diagnostic",
+		"enabled_by_default":       false,
+		"payload_on":               "1",
+		"payload_off":              "0",
+		"command_topic":            "cmd/dev/pump",
+		"default_entity_id":        "binary_sensor.pump",
+	}
+	for key, value := range want {
+		if decoded[key] != value {
+			t.Errorf("component.%s = %v, want %v", key, decoded[key], value)
+		}
+	}
+
+	options, ok := decoded["options"].([]any)
+	if !ok || len(options) != 2 || options[0] != "auto" || options[1] != "manual" {
+		t.Errorf("component.options = %v, want [auto manual]", decoded["options"])
+	}
+}
+
+func TestComponentExtraOverridesTypedFields(t *testing.T) {
+	component := Component{
+		Platform:      PlatformSensor,
+		Name:          "Reading Sensor",
+		ValueTemplate: ValueTemplate("reading"),
+		UniqueID:      "dev_reading",
+		Extra: map[string]any{
+			"name":            "Overridden",
+			"entity_category": "config",
+			"custom_field":    42,
+		},
+	}
+
+	data, err := json.Marshal(component)
+	if err != nil {
+		t.Fatalf("Failed to marshal component: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal component: %v", err)
+	}
+
+	if decoded["name"] != "Overridden" {
+		t.Errorf("component.name = %v, want Overridden", decoded["name"])
+	}
+	if decoded["entity_category"] != "config" {
+		t.Errorf("component.entity_category = %v, want config", decoded["entity_category"])
+	}
+	if decoded["custom_field"] != float64(42) {
+		t.Errorf("component.custom_field = %v, want 42", decoded["custom_field"])
+	}
+}
+
+func TestDeviceInfoExtendedFieldsAndExtra(t *testing.T) {
+	device := DeviceInfo{
+		Identifiers:      "device-main",
+		Name:             deviceName,
+		ModelID:          "model-x",
+		ConfigurationURL: "https://example.invalid/device",
+		ViaDevice:        "hub",
+		SuggestedArea:    "Kitchen",
+		Connections:      [][]string{{"mac", "aa:bb:cc:dd:ee:ff"}},
+		// Home Assistant accepts a list where the struct holds one string, so
+		// Extra must be able to replace the typed field.
+		Extra: map[string]any{"identifiers": []string{"device-a", "device-b"}},
+	}
+
+	data, err := json.Marshal(device)
+	if err != nil {
+		t.Fatalf("Failed to marshal device: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Failed to unmarshal device: %v", err)
+	}
+
+	want := map[string]any{
+		"model_id":          "model-x",
+		"configuration_url": "https://example.invalid/device",
+		"via_device":        "hub",
+		"suggested_area":    "Kitchen",
+	}
+	for key, value := range want {
+		if decoded[key] != value {
+			t.Errorf("device.%s = %v, want %v", key, decoded[key], value)
+		}
+	}
+
+	identifiers, ok := decoded["identifiers"].([]any)
+	if !ok || len(identifiers) != 2 || identifiers[0] != "device-a" || identifiers[1] != "device-b" {
+		t.Errorf("device.identifiers = %v, want [device-a device-b]", decoded["identifiers"])
+	}
+
+	connection, ok := decoded["connections"].([]any)
+	if !ok || len(connection) != 1 {
+		t.Fatalf("device.connections = %v, want one connection", decoded["connections"])
 	}
 }
 

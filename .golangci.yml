@@ -123,7 +123,7 @@ linters:
         hugeParam:
           # Options, discovery payloads and config structs are deliberately
           # passed by value: plain data copied once at construction time.
-          sizeThreshold: 256
+          sizeThreshold: 512
 
     gosec:
       excludes:

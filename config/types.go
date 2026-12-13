@@ -78,6 +78,10 @@ type MQTTConfig struct {
 	TLS           TLSConfig           `json:"tls"           yaml:"tls"`
 	BaseTopic     string              `json:"base_topic"    yaml:"base_topic"`
 	HomeAssistant HomeAssistantConfig `json:"homeassistant" yaml:"homeassistant"`
+	// ConnectRetry keeps retrying the initial broker connection until the
+	// broker answers (or the mqtt package's retry window expires), which
+	// matters while a broker is still starting.
+	ConnectRetry bool `json:"connect_retry" yaml:"connect_retry" default:"false"`
 }
 
 // SetDefaults fills unset MQTT and Home Assistant fields, using baseTopic as
@@ -104,15 +108,16 @@ func (c *MQTTConfig) SetDefaults(baseTopic string) {
 // the last will: the bridge package does both.
 func (c MQTTConfig) ClientConfig() mqtt.ClientConfig {
 	return mqtt.ClientConfig{
-		Host:        c.Host,
-		Port:        c.Port,
-		Username:    c.User,
-		Password:    c.Password,
-		TLSEnabled:  c.TLS.Enabled,
-		TLSInsecure: c.TLS.Insecure,
-		TLSCA:       c.TLS.CA,
-		TLSCert:     c.TLS.Cert,
-		TLSKey:      c.TLS.Keyfile,
+		Host:         c.Host,
+		Port:         c.Port,
+		Username:     c.User,
+		Password:     c.Password,
+		TLSEnabled:   c.TLS.Enabled,
+		TLSInsecure:  c.TLS.Insecure,
+		TLSCA:        c.TLS.CA,
+		TLSCert:      c.TLS.Cert,
+		TLSKey:       c.TLS.Keyfile,
+		ConnectRetry: c.ConnectRetry,
 	}
 }
 

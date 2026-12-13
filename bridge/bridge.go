@@ -89,6 +89,11 @@ type Bridge struct {
 	// while Paho callbacks read it, so both sides take the lock.
 	refreshDiscovery    func()
 	refreshDiscoveryMux sync.RWMutex
+	// refreshMux serializes calls to refreshDiscovery: onConnect and Home
+	// Assistant's birth message arrive on different Paho goroutines, and
+	// ordered delivery is disabled, so the callback could otherwise run
+	// concurrently.
+	refreshMux sync.Mutex
 }
 
 // New creates a Bridge and its MQTT client, including the retained "offline"
@@ -118,7 +123,10 @@ func New(opts Options) (*Bridge, error) {
 }
 
 // NewWithClient creates a Bridge around an existing MQTT client, which lets
-// callers inject a fake or share a connection.
+// callers inject a fake or share a connection. The client must invoke the
+// connect handler that Start installs on the initial connection and on every
+// reconnect, because that handler owns availability, the Home Assistant status
+// subscription and the discovery refresh. mqtt.PahoClient does this.
 func NewWithClient(client mqtt.Client, opts Options) (*Bridge, error) {
 	opts.MQTT.SetDefaults(opts.MQTT.BaseTopic)
 
@@ -167,21 +175,27 @@ func (b *Bridge) Client() mqtt.Client {
 }
 
 // SetRefreshDiscovery installs the callback that republishes discovery
-// payloads. It runs after every connect and on Home Assistant's birth
-// message, which may happen on Paho's goroutines.
+// payloads. It runs after every connect and on Home Assistant's birth message.
+// Both arrive on Paho goroutines, but invocations are serialized, so the
+// callback never runs concurrently with itself.
 func (b *Bridge) SetRefreshDiscovery(refresh func()) {
 	b.refreshDiscoveryMux.Lock()
 	b.refreshDiscovery = refresh
 	b.refreshDiscoveryMux.Unlock()
 }
 
-// Start installs the connection handlers, connects to the broker, subscribes
-// to Home Assistant's status topic and publishes retained "online"
-// availability. The subscription is re-established on every reconnect.
+// Start installs the connection handlers and connects to the broker.
+//
+// Availability and the Home Assistant status subscription are established by
+// onConnect, not here: installing and asserting them in both places sent two
+// SUBSCRIBE packets and two "online" publishes on every initial connection,
+// racing each other. The client must invoke the connect handler on the initial
+// connection and on every reconnect; mqtt.PahoClient does, and a client passed
+// to NewWithClient must do the same.
 //
 // Only a failed initial connection is an error: subscribing and publishing
-// degrade to warnings because the broker may still be starting up, and every
-// later reconnect retries them.
+// inside onConnect degrade to warnings because every later reconnect retries
+// them.
 func (b *Bridge) Start() error {
 	if b.client == nil {
 		return ErrNoClient
@@ -192,14 +206,6 @@ func (b *Bridge) Start() error {
 
 	if err := b.client.Connect(); err != nil {
 		return fmt.Errorf("failed to connect to MQTT broker: %w", err)
-	}
-
-	// Subscribe here as well as in onConnect: a client that does not deliver
-	// the connect callback (or a fake) still needs the initial subscription.
-	b.subscribeHomeAssistantStatus()
-
-	if err := b.PublishAvailability(AvailabilityOnline); err != nil {
-		b.logger.Warn("Failed to publish online status", "error", err)
 	}
 
 	return nil
@@ -349,13 +355,20 @@ func (b *Bridge) onHomeAssistantStatus(_ string, payload []byte) {
 
 // refresh invokes the discovery callback when one is installed. The callback
 // is copied under the lock and invoked outside it so a slow refresh cannot
-// block SetRefreshDiscovery.
+// block SetRefreshDiscovery, while refreshMux serializes invocations: the
+// callback may be triggered by onConnect and by Home Assistant's birth message
+// at the same time, and must never run concurrently with itself.
 func (b *Bridge) refresh() {
 	b.refreshDiscoveryMux.RLock()
 	refresh := b.refreshDiscovery
 	b.refreshDiscoveryMux.RUnlock()
 
-	if refresh != nil {
-		refresh()
+	if refresh == nil {
+		return
 	}
+
+	b.refreshMux.Lock()
+	defer b.refreshMux.Unlock()
+
+	refresh()
 }

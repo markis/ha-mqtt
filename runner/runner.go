@@ -78,8 +78,9 @@ type Options[M any] struct {
 	// OnSleep resets the application's reported-device tracking after the
 	// source stops, before the sleep begins.
 	OnSleep func()
-	// HealthCheck is touched on every successful acquisition and every
-	// processed message. Nil disables it.
+	// HealthCheck is touched after a message is processed without error, on
+	// every successful acquisition, and periodically during sleep mode. Nil
+	// disables it.
 	HealthCheck *healthcheck.File
 	// CheckInterval is the period of the sleep and health ticker. Zero means
 	// DefaultCheckInterval.
@@ -261,14 +262,17 @@ func (r *Runner[M]) sourceChannels() (<-chan M, <-chan error, <-chan struct{}) {
 	return r.opts.Source.Channels()
 }
 
-// handleMessage records the heartbeat and delegates the update.
+// handleMessage records the heartbeat after a successful update and delegates
+// the update. A failed update must not look healthy: the bridge touches the
+// heartbeat when it publishes, so a broker outage shows up here.
 func (r *Runner[M]) handleMessage(msg M) {
-	if err := r.opts.HealthCheck.Touch(); err != nil {
-		r.logger.Warn("Failed to write health check", "error", err)
-	}
-
 	if err := r.opts.HandleMessage(msg); err != nil {
 		r.logger.Error("Failed to process update", "error", err)
+		return
+	}
+
+	if err := r.opts.HealthCheck.Touch(); err != nil {
+		r.logger.Warn("Failed to write health check", "error", err)
 	}
 }
 
@@ -353,7 +357,10 @@ func isDone(ctx context.Context) bool {
 }
 
 // enterSleepMode stops the source, resets the reported tracking and sleeps
-// until the timer expires or the context is canceled.
+// until the timer expires or the context is canceled. The heartbeat is touched
+// on every check tick during the sleep: nothing else does, and a health check
+// whose staleness threshold is shorter than SleepFor would otherwise mark a
+// correctly sleeping bridge unhealthy.
 func (r *Runner[M]) enterSleepMode(ctx context.Context) error {
 	r.logger.Info("All devices reported, entering sleep mode", "duration", r.opts.SleepFor)
 
@@ -368,13 +375,22 @@ func (r *Runner[M]) enterSleepMode(ctx context.Context) error {
 	sleepTimer := time.NewTimer(r.opts.SleepFor)
 	defer sleepTimer.Stop()
 
-	select {
-	case <-sleepTimer.C:
-		r.logger.Info("Sleep complete, resuming operations")
-	case <-ctx.Done():
-	}
+	heartbeat := time.NewTicker(r.checkInterval())
+	defer heartbeat.Stop()
 
-	return nil
+	for {
+		select {
+		case <-sleepTimer.C:
+			r.logger.Info("Sleep complete, resuming operations")
+			return nil
+		case <-ctx.Done():
+			return nil
+		case <-heartbeat.C:
+			if err := r.opts.HealthCheck.Touch(); err != nil {
+				r.logger.Warn("Failed to write health check during sleep", "error", err)
+			}
+		}
+	}
 }
 
 // checkInterval returns the configured ticker period or the default.

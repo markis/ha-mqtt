@@ -2,8 +2,9 @@
 // checks poll.
 //
 // The file's modification time is the liveness signal: every successful
-// device acquisition and every published reading touches it, so a restart or
-// a stuck decoder is visible to Docker long before a container restart.
+// device acquisition, every published reading and every runner check tick
+// while the source sleeps touch it, so a restart or a stuck decoder is visible
+// to Docker long before a container restart.
 package healthcheck
 
 import (
@@ -53,7 +54,6 @@ func (f *File) Touch() error {
 
 	err := os.Chtimes(f.path, now, now)
 	if err == nil {
-		f.logger.Debug("Health check file touched", "file", f.path)
 		return nil
 	}
 

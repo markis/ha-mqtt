@@ -144,8 +144,15 @@ if err != nil {
 	return err
 }
 
-return app.Run()
+// Run owns no signal handling: hand it a context, so an application can run
+// two runners, add its own shutdown trigger or drive a test. RunWithSignals is
+// the convenience wrapper for a process that stops on SIGINT/SIGTERM.
+return app.RunWithSignals()
 ```
+
+`Run(ctx)` returns a source start or restart failure as an error, so the
+process exits and its supervisor can restart it. A failed `OnStart` still runs
+`OnShutdown`, which releases a partially connected bridge.
 
 ## Behaviour the bridge guarantees
 

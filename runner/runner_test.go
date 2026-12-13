@@ -274,6 +274,115 @@ func TestRunLoopEntersSleepModeAndResumes(t *testing.T) {
 	})
 }
 
+func TestRunLoopSkipsRestartWhenCanceledDuringSleep(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	source := newFakeSource[int]()
+	slept := make(chan struct{}, 1)
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+		ShouldSleep:   func() bool { return true },
+		SleepFor:      testTimeout,
+		CheckInterval: time.Millisecond,
+		OnSleep:       func() { slept <- struct{}{} },
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.runLoop(ctx) }()
+
+	waitFor(t, slept)
+
+	// Canceling during the sleep must end the run, not restart the source for
+	// the moment between the sleep returning and the loop observing ctx.Done.
+	cancel()
+
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("runLoop() error = %v, want nil", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("runLoop() did not return after cancellation")
+	}
+
+	if starts, stops := source.counts(); starts != 1 || stops != 1 {
+		t.Errorf("starts, stops = %d, %d, want 1, 1", starts, stops)
+	}
+}
+
+func TestRunLoopIgnoresClosedChannels(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	source := newFakeSource[int]()
+	handled := make(chan int, 8)
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(msg int) error { handled <- msg; return nil },
+		CheckInterval: time.Millisecond,
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.runLoop(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	// A source may close its channels when it stops; that must not read as a
+	// zero-value message, a nil error or an unexpected stop.
+	close(source.msgChan)
+	close(source.errChan)
+	close(source.doneChan)
+
+	// Let several ticks pass so a spinning loop would restart the source.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("runLoop() error = %v, want nil", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("runLoop() did not return after cancellation")
+	}
+
+	select {
+	case msg := <-handled:
+		t.Fatalf("HandleMessage called with %d from a closed channel", msg)
+	default:
+	}
+
+	if starts, stops := source.counts(); starts != 1 || stops != 0 {
+		t.Errorf("starts, stops = %d, %d, want 1, 0", starts, stops)
+	}
+}
+
+func TestEnsureRunningDoesNotStartAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+	})
+
+	if err := runner.ensureRunning(ctx); err != nil {
+		t.Fatalf("ensureRunning() error = %v, want nil", err)
+	}
+
+	if starts, _ := source.counts(); starts != 0 {
+		t.Errorf("starts = %d, want 0", starts)
+	}
+}
+
 func TestShutdownRunsHooksOnce(t *testing.T) {
 	source := newFakeSource[int]()
 	shutdowns := make(chan struct{}, 1)

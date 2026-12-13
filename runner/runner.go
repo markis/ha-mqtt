@@ -42,8 +42,8 @@ type Source[M any] interface {
 	// IsRunning reports whether the source is currently decoding.
 	IsRunning() bool
 	// Channels returns the message, error and unexpected-stop channels. It is
-	// called after every loop iteration because sleep mode and restarts
-	// recreate them.
+	// called again after every restart and sleep cycle, because those recreate
+	// them.
 	Channels() (<-chan M, <-chan error, <-chan struct{})
 	// SetOnDeviceAcquired registers a callback invoked after every successful
 	// device (re-)acquisition.
@@ -182,22 +182,45 @@ func (r *Runner[M]) runLoop(ctx context.Context) error {
 		return err
 	}
 
-	for {
-		msgChan, errChan, doneChan := r.opts.Source.Channels()
+	msgChan, errChan, doneChan := r.sourceChannels()
 
+	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case msg := <-msgChan:
+		case msg, ok := <-msgChan:
+			if !ok {
+				// A closed channel is always ready. Stop selecting on it so the
+				// loop does not spin on its zero value until the next restart.
+				msgChan = nil
+				continue
+			}
 			r.handleMessage(msg)
-		case err := <-errChan:
+		case err, ok := <-errChan:
+			if !ok {
+				errChan = nil
+				continue
+			}
 			r.handleSourceError(ctx, err)
-		case <-doneChan:
+			msgChan, errChan, doneChan = r.sourceChannels()
+		case _, ok := <-doneChan:
+			if !ok {
+				doneChan = nil
+				continue
+			}
 			r.handleSourceStopped(ctx)
+			msgChan, errChan, doneChan = r.sourceChannels()
 		case <-ticker.C:
 			r.handlePeriodicCheck(ctx)
+			msgChan, errChan, doneChan = r.sourceChannels()
 		}
 	}
+}
+
+// sourceChannels returns the source's current channels, which are recreated by
+// every restart and sleep cycle.
+func (r *Runner[M]) sourceChannels() (<-chan M, <-chan error, <-chan struct{}) {
+	return r.opts.Source.Channels()
 }
 
 // handleMessage records the heartbeat and delegates the update.
@@ -257,9 +280,12 @@ func (r *Runner[M]) handlePeriodicCheck(ctx context.Context) {
 	}
 }
 
-// ensureRunning starts the source when it is not running.
+// ensureRunning starts the source when it is not running. A canceled context
+// means the runner is shutting down: every restart path funnels through here,
+// so refusing to start covers the sleep, error and unexpected-stop cases and
+// avoids bringing the source up only to shut it down again.
 func (r *Runner[M]) ensureRunning(ctx context.Context) error {
-	if r.opts.Source.IsRunning() {
+	if isDone(ctx) || r.opts.Source.IsRunning() {
 		return nil
 	}
 
@@ -279,6 +305,13 @@ func (r *Runner[M]) shouldSleep() bool {
 	}
 
 	return r.opts.ShouldSleep()
+}
+
+// isDone reports whether ctx has been canceled. The runner stops the source
+// once the loop observes the cancellation, so restarting it at that point
+// would only start it to shut it down again.
+func isDone(ctx context.Context) bool {
+	return ctx.Err() != nil
 }
 
 // enterSleepMode stops the source, resets the reported tracking and sleeps

@@ -35,6 +35,11 @@ const (
 	// DefaultConnectRetryInterval is the delay between attempts when
 	// ClientConfig.ConnectRetry is enabled.
 	DefaultConnectRetryInterval = 5 * time.Second
+	// DefaultConnectRetryTimeout bounds a retrying connect attempt. Paho keeps
+	// retrying in the background until the connection succeeds or the client
+	// disconnects, so without a bound an unreachable broker would block
+	// Connect forever.
+	DefaultConnectRetryTimeout = 5 * time.Minute
 )
 
 var (
@@ -188,6 +193,9 @@ func normalizeConfig(config *ClientConfig) (ClientConfig, error) {
 	if cfg.ConnectRetryInterval == 0 {
 		cfg.ConnectRetryInterval = DefaultConnectRetryInterval
 	}
+	if cfg.ConnectRetryTimeout == 0 {
+		cfg.ConnectRetryTimeout = DefaultConnectRetryTimeout
+	}
 	if cfg.Port == 0 {
 		cfg.Port = DefaultPort
 		if cfg.TLSEnabled {
@@ -234,16 +242,26 @@ func waitForBroker(token mqtt.Token, timeout time.Duration) error {
 }
 
 // Connect establishes connection to the MQTT broker.
+//
+// With ConnectRetry enabled the wait is bounded by ConnectRetryTimeout instead
+// of ConnectTimeout: Paho retries in the background and only completes the
+// token once a connection succeeds, so timing out at ConnectTimeout would
+// abort the retry loop before it could do what the option promises.
 func (c *PahoClient) Connect() error {
 	c.logger.Info("Connecting to MQTT broker", "host", c.config.Host, "port", c.config.Port)
 
+	timeout := c.config.ConnectTimeout
+	if c.config.ConnectRetry {
+		timeout = c.config.ConnectRetryTimeout
+	}
+
 	token := c.client.Connect()
-	if !token.WaitTimeout(c.config.ConnectTimeout) {
+	if !token.WaitTimeout(timeout) {
 		// Abandon the attempt. Without this paho keeps connecting in the
 		// background and may later fire onConnect on a client the caller
 		// believes failed.
 		c.client.Disconnect(0)
-		return fmt.Errorf("%w after %s", ErrConnectTimeout, c.config.ConnectTimeout)
+		return fmt.Errorf("%w after %s", ErrConnectTimeout, timeout)
 	}
 	if token.Error() != nil {
 		return fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())

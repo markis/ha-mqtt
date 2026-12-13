@@ -41,6 +41,9 @@ func TestNewClientAppliesDefaultTimeouts(t *testing.T) {
 	if pahoClient.config.ConnectRetryInterval != DefaultConnectRetryInterval {
 		t.Errorf("ConnectRetryInterval = %v, want %v", pahoClient.config.ConnectRetryInterval, DefaultConnectRetryInterval)
 	}
+	if pahoClient.config.ConnectRetryTimeout != DefaultConnectRetryTimeout {
+		t.Errorf("ConnectRetryTimeout = %v, want %v", pahoClient.config.ConnectRetryTimeout, DefaultConnectRetryTimeout)
+	}
 }
 
 func TestNewClientDoesNotMutateConfig(t *testing.T) {
@@ -158,12 +161,28 @@ var errBrokerRefused = errors.New("connection refused")
 type fakeToken struct {
 	completed bool
 	err       error
+	// done, when set, completes the token when it is closed, so a test can
+	// model a connect that succeeds after ConnectTimeout.
+	done <-chan struct{}
 }
 
-func (f fakeToken) Wait() bool                     { return true }
-func (f fakeToken) WaitTimeout(time.Duration) bool { return f.completed }
-func (f fakeToken) Done() <-chan struct{}          { return nil }
-func (f fakeToken) Error() error                   { return f.err }
+func (f fakeToken) Wait() bool { return true }
+
+func (f fakeToken) WaitTimeout(timeout time.Duration) bool {
+	if f.done == nil {
+		return f.completed
+	}
+
+	select {
+	case <-f.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (f fakeToken) Done() <-chan struct{} { return nil }
+func (f fakeToken) Error() error          { return f.err }
 
 func TestConnectTimeoutAbandonsTheAttempt(t *testing.T) {
 	config := &ClientConfig{
@@ -187,6 +206,75 @@ func TestConnectTimeoutAbandonsTheAttempt(t *testing.T) {
 	}
 	if broker.disconnectCalls != 1 {
 		t.Errorf("Disconnect calls = %d, want 1 so the background attempt stops", broker.disconnectCalls)
+	}
+}
+
+func TestConnectRetryWaitsPastConnectTimeout(t *testing.T) {
+	// With retry enabled the token only completes when the broker answers, so
+	// the wait must be bounded by ConnectRetryTimeout rather than
+	// ConnectTimeout; otherwise Disconnect aborts the retry loop first.
+	config := &ClientConfig{
+		Host:                testHost,
+		Port:                1883,
+		ClientID:            testClientID,
+		ConnectTimeout:      20 * time.Millisecond,
+		ConnectRetry:        true,
+		ConnectRetryTimeout: 2 * time.Second,
+	}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	done := make(chan struct{})
+	broker.connectToken = fakeToken{done: done}
+	client.client = broker
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		close(done)
+	}()
+
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect() error = %v, want nil after retrying past ConnectTimeout", err)
+	}
+	if broker.disconnectCalls != 0 {
+		t.Errorf("Disconnect calls = %d, want 0 while retrying", broker.disconnectCalls)
+	}
+}
+
+func TestConnectRetryTimeoutAbandonsTheAttempt(t *testing.T) {
+	config := &ClientConfig{
+		Host:                testHost,
+		Port:                1883,
+		ClientID:            testClientID,
+		ConnectTimeout:      time.Hour,
+		ConnectRetry:        true,
+		ConnectRetryTimeout: 50 * time.Millisecond,
+	}
+
+	client, err := NewClient(config, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+
+	broker := newFakePahoClient()
+	broker.connectToken = fakeToken{}
+	client.client = broker
+
+	start := time.Now()
+
+	err = client.Connect()
+	if !errors.Is(err, ErrConnectTimeout) {
+		t.Fatalf("Connect() error = %v, want %v", err, ErrConnectTimeout)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Connect() waited %v, want about ConnectRetryTimeout", elapsed)
+	}
+	if broker.disconnectCalls != 1 {
+		t.Errorf("Disconnect calls = %d, want 1 so the retry loop stops", broker.disconnectCalls)
 	}
 }
 

@@ -42,7 +42,12 @@ type ClientConfig struct {
 	MaxReconnectInterval time.Duration
 	// ConnectRetry makes Connect retry until the broker answers instead of
 	// failing at the first attempt, which matters while a broker is starting.
+	// The retry window is bounded by ConnectRetryTimeout, not ConnectTimeout.
 	ConnectRetry bool
+	// ConnectRetryTimeout bounds the whole retrying connect attempt when
+	// ConnectRetry is set. Zero means DefaultConnectRetryTimeout. It has no
+	// effect without ConnectRetry.
+	ConnectRetryTimeout time.Duration
 	// ConnectRetryInterval is the delay between retries. Zero means
 	// DefaultConnectRetryInterval.
 	ConnectRetryInterval time.Duration

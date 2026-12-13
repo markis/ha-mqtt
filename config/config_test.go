@@ -270,10 +270,11 @@ func TestSetDefaultsKeepsConfiguredValues(t *testing.T) {
 
 func TestClientConfig(t *testing.T) {
 	config := MQTTConfig{
-		Host:     "mqtt.example.com",
-		Port:     8883,
-		User:     testUser,
-		Password: testPassword,
+		Host:         "mqtt.example.com",
+		Port:         8883,
+		User:         testUser,
+		Password:     testPassword,
+		ConnectRetry: true,
 		TLS: TLSConfig{
 			Enabled:  true,
 			Insecure: true,
@@ -290,6 +291,9 @@ func TestClientConfig(t *testing.T) {
 	}
 	if clientConfig.Username != testUser || clientConfig.Password != testPassword {
 		t.Errorf("credentials = %q/%q", clientConfig.Username, clientConfig.Password)
+	}
+	if !clientConfig.ConnectRetry {
+		t.Error("ConnectRetry not propagated")
 	}
 	if !clientConfig.TLSEnabled || !clientConfig.TLSInsecure {
 		t.Error("TLS flags not propagated")

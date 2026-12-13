@@ -46,6 +46,8 @@ var (
 	ErrSourceRequired = errors.New("runner requires a source")
 	// ErrHandlerRequired is returned when Options.HandleMessage is nil.
 	ErrHandlerRequired = errors.New("runner requires a message handler")
+	// ErrAlreadyRunning is returned by Run when a run is already in progress.
+	ErrAlreadyRunning = errors.New("runner is already running")
 )
 
 // Source is the decoder contract the runner supervises.
@@ -127,18 +129,21 @@ type Runner[M any] struct {
 	opts   Options[M]
 	logger *slog.Logger
 
-	// cancel is installed by Run and may be called by Shutdown or the signal
-	// handler, so both the write and the reads take the lock.
-	cancelMux sync.Mutex
-	cancel    context.CancelFunc
-	stopped   bool
+	// lifecycleMux guards the run state shared by Run and Shutdown.
+	lifecycleMux sync.Mutex
+	// cancel stops the current run; nil between runs.
+	cancel context.CancelFunc
+	// running is true while Run is executing.
+	running bool
+	// stopped records a Shutdown request made outside a run.
+	stopped bool
+	// shutdownDone makes the shutdown hook run once per run.
+	shutdownDone bool
 
 	// restartBackoff and startedAt are owned by the run loop goroutine, which
 	// is the only caller of restartSource and ensureRunning.
 	restartBackoff time.Duration
 	startedAt      time.Time
-
-	stopOnce sync.Once
 }
 
 // New creates a Runner and wires the health-check heartbeat into the source's
@@ -173,6 +178,11 @@ func New[M any](opts Options[M]) (*Runner[M], error) {
 // returned as an error, so the process can exit and its supervisor can restart
 // it; a clean shutdown returns nil.
 //
+// A Runner may be run more than once: the lifecycle state is reset when Run
+// returns, so a later Run starts the source and runs OnStart again. Run and
+// Shutdown are safe to call from different goroutines; a second concurrent Run
+// returns ErrAlreadyRunning.
+//
 // Run installs no signal handlers, so an application can run two runners, add
 // its own shutdown trigger or drive a test without sending real signals. Use
 // RunWithSignals for the common case of a process that stops on SIGINT or
@@ -183,15 +193,40 @@ func (r *Runner[M]) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if !r.installCancel(cancel) {
-		// Shutdown ran before Run: do not start a source that is already
-		// meant to be stopped.
+	r.lifecycleMux.Lock()
+	if r.running {
+		r.lifecycleMux.Unlock()
+		return ErrAlreadyRunning
+	}
+	if r.stopped {
+		// Shutdown ran while no Run was active: consume the request and do not
+		// start a source, but leave the runner reusable.
+		r.stopped = false
+		r.lifecycleMux.Unlock()
 		return nil
 	}
+	r.running = true
+	r.stopped = false
+	r.shutdownDone = false
+	r.cancel = cancel
+	r.lifecycleMux.Unlock()
+
+	// A previous run may have left the backoff high; every run starts fresh.
+	r.restartBackoff = 0
+	r.startedAt = time.Time{}
 
 	// Defer before OnStart: a failed start can leave a partially connected
 	// bridge behind, and the shutdown hook is what releases those resources.
-	defer r.Shutdown()
+	defer func() {
+		r.Shutdown()
+
+		r.lifecycleMux.Lock()
+		r.running = false
+		r.cancel = nil
+		r.stopped = false
+		r.shutdownDone = false
+		r.lifecycleMux.Unlock()
+	}()
 
 	if r.opts.OnStart != nil {
 		if err := r.opts.OnStart(); err != nil {
@@ -211,45 +246,33 @@ func (r *Runner[M]) RunWithSignals() error {
 	return r.Run(ctx)
 }
 
-// installCancel stores the run context's cancel function and reports whether
-// the runner may start. It returns false when Shutdown already ran, so a
-// source is never started after an external shutdown request.
-func (r *Runner[M]) installCancel(cancel context.CancelFunc) bool {
-	r.cancelMux.Lock()
-	defer r.cancelMux.Unlock()
-
-	if r.stopped {
-		return false
-	}
-
-	r.cancel = cancel
-
-	return true
-}
-
-// Shutdown requests the run loop to stop, runs the shutdown hook once and
-// stops the source. It is safe to call from any goroutine; subsequent calls
-// are no-ops. Run observes the canceled context and returns, so an external
-// caller sees the same shutdown sequence as a signal.
+// Shutdown requests the run loop to stop, runs the shutdown hook once per run
+// and stops the source. It is safe to call from any goroutine; repeated calls
+// during the same run are no-ops. Run observes the canceled context and
+// returns, so an external caller sees the same shutdown sequence as a signal.
 func (r *Runner[M]) Shutdown() {
-	r.cancelMux.Lock()
+	r.lifecycleMux.Lock()
 	r.stopped = true
 	cancel := r.cancel
-	r.cancelMux.Unlock()
+	runHook := !r.shutdownDone
+	r.shutdownDone = true
+	r.lifecycleMux.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
 
-	r.stopOnce.Do(func() {
-		if r.opts.OnShutdown != nil {
-			r.opts.OnShutdown()
-		}
+	if !runHook {
+		return
+	}
 
-		if err := r.opts.Source.Stop(); err != nil {
-			r.logger.Debug("Error stopping source", "error", err)
-		}
-	})
+	if r.opts.OnShutdown != nil {
+		r.opts.OnShutdown()
+	}
+
+	if err := r.opts.Source.Stop(); err != nil {
+		r.logger.Debug("Error stopping source", "error", err)
+	}
 }
 
 // runLoop blocks on the source channels instead of polling, which keeps idle

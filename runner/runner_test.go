@@ -670,6 +670,75 @@ func TestShutdownCancelsRun(t *testing.T) {
 	}
 }
 
+func TestRunnerCanRunAgain(t *testing.T) {
+	source := newFakeSource[int]()
+	startCalls := 0
+
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+		OnStart:       func() error { startCalls++; return nil },
+	})
+
+	// The first run ends immediately: ensureRunning refuses a canceled context.
+	firstCtx, firstCancel := context.WithCancel(t.Context())
+	firstCancel()
+	if err := runner.Run(firstCtx); err != nil {
+		t.Fatalf("first Run() error = %v, want nil", err)
+	}
+
+	// A later Run must start the source and run OnStart again instead of
+	// silently doing nothing.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.Run(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	cancel()
+
+	if err := waitFor(t, returned); err != nil {
+		t.Fatalf("second Run() error = %v, want nil", err)
+	}
+	if startCalls != 2 {
+		t.Errorf("OnStart calls = %d, want 2", startCalls)
+	}
+}
+
+func TestConcurrentRunReturnsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	source := newFakeSource[int]()
+	runner := newTestRunner(t, Options[int]{
+		Source:        source,
+		HandleMessage: func(int) error { return nil },
+	})
+
+	returned := make(chan error, 1)
+	go func() { returned <- runner.Run(ctx) }()
+
+	waitUntil(t, func() bool {
+		starts, _ := source.counts()
+		return starts == 1
+	})
+
+	if err := runner.Run(t.Context()); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("concurrent Run() error = %v, want %v", err, ErrAlreadyRunning)
+	}
+
+	cancel()
+
+	if err := waitFor(t, returned); err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+}
+
 func TestShutdownBeforeRunDoesNotStartSource(t *testing.T) {
 	source := newFakeSource[int]()
 

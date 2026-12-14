@@ -341,7 +341,8 @@ func (b *Bridge) MarkActivity() error {
 // healthy.
 func (b *Bridge) publish(topic string, payload any) error {
 	if err := b.client.Publish(topic, payload, b.qos, true); err != nil {
-		return err //nolint:wrapcheck // callers add topic context
+		// Callers add the operation and topic context.
+		return err
 	}
 
 	if err := b.healthCheck.Touch(); err != nil {

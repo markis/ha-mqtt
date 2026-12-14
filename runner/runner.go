@@ -288,6 +288,8 @@ func (r *Runner[M]) runLoop(ctx context.Context) error {
 	msgChan, errChan, doneChan := r.sourceChannels()
 
 	for {
+		var err error
+
 		select {
 		case <-ctx.Done():
 			return nil
@@ -304,24 +306,22 @@ func (r *Runner[M]) runLoop(ctx context.Context) error {
 				errChan = nil
 				continue
 			}
-			if err := r.handleSourceError(ctx, sourceErr); err != nil {
-				return err
-			}
+			err = r.handleSourceError(ctx, sourceErr)
 			msgChan, errChan, doneChan = r.sourceChannels()
 		case _, ok := <-doneChan:
 			if !ok {
 				doneChan = nil
 				continue
 			}
-			if err := r.handleSourceStopped(ctx); err != nil {
-				return err
-			}
+			err = r.handleSourceStopped(ctx)
 			msgChan, errChan, doneChan = r.sourceChannels()
 		case <-ticker.C:
-			if err := r.handlePeriodicCheck(ctx); err != nil {
-				return err
-			}
+			err = r.handlePeriodicCheck(ctx)
 			msgChan, errChan, doneChan = r.sourceChannels()
+		}
+
+		if err != nil {
+			return err
 		}
 	}
 }

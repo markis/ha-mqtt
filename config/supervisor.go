@@ -81,7 +81,9 @@ func fetchMQTTConfig(ctx context.Context, client *http.Client, url, token string
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request: %w", err)
 	}
-	defer resp.Body.Close()
+	// A close failure on a response body that has already been read cannot
+	// change the decoded result and carries nothing the caller can act on.
+	defer resp.Body.Close() //nolint:errcheck // body close after full read is not actionable
 
 	if resp.StatusCode != http.StatusOK {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSupervisorErrorBody))

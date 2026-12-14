@@ -39,6 +39,7 @@ linters:
     - gocheckcompilerdirectives
     - gochecknoinits
     - gochecksumtype
+    - gocognit
     - goconst
     - gocritic
     - gocyclo
@@ -60,9 +61,9 @@ linters:
     - misspell
     - modernize
     - musttag
-    - nakedret
     - nestif
     - nilerr
+    - nilnesserr
     - nilnil
     - noctx
     - nolintlint
@@ -105,6 +106,9 @@ linters:
     gocyclo:
       min-complexity: 15
 
+    gocognit:
+      min-complexity: 20
+
     goconst:
       min-len: 3
       min-occurrences: 3
@@ -135,8 +139,12 @@ linters:
     misspell:
       locale: US
 
-    nakedret:
-      max-func-lines: 30
+    # Named returns are banned outright by nonamedreturns, so nakedret cannot
+    # fire. The only exception nonamedreturns allows is a deferred function
+    # that reassigns the returned error, which report-error-in-defer controls.
+    # Keep it off so defer-based error capture in helpers stays legal.
+    nonamedreturns:
+      report-error-in-defer: false
 
     nestif:
       min-complexity: 5
@@ -197,13 +205,14 @@ linters:
         - .WithMessagef(
         - .WithStack(
       ignore-package-globs:
-        - github.com/netwrix/dspm/*
+        - github.com/markis/ha-mqtt/*
 
   exclusions:
     generated: lax
-    presets:
-      - comments
-      - std-error-handling
+    # No presets: `comments` would hide the revive exported/package-comments
+    # checks we enable, and `std-error-handling` would hide unchecked
+    # Close/flush errors that matter for sockets, files and USB handles.
+    presets: []
     rules:
       # Test files can be less strict
       - path: _test\.go
@@ -212,6 +221,7 @@ linters:
           - errcheck
           - forcetypeassert
           - gosec
+          - lll
           - noctx
           - wrapcheck
 

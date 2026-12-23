@@ -12,6 +12,11 @@
   // once the required checks (lint, test) on main pass.
   platformAutomerge: true,
 
+  // Self-hosted via .github/workflows/renovate.yml with a personal token.
+  // Commits carry this identity instead of the Renovate bot's.
+  gitAuthor: "Markis Taylor <m@rkis.net>",
+  platformCommit: "disabled",
+
   packageRules: [
     {
       description: "Automerge minor/patch updates when CI is green; major bumps stay manual",

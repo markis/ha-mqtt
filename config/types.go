@@ -61,8 +61,10 @@ func (c HomeAssistantConfig) IsEnabled() bool {
 
 // Bool returns a pointer to value, for pointer-typed settings such as
 // HomeAssistantConfig.Enabled.
+//
+//go:fix inline
 func Bool(value bool) *bool {
-	return &value
+	return new(value)
 }
 
 // MQTTConfig holds MQTT broker and Home Assistant integration settings.

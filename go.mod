@@ -1,6 +1,6 @@
 module github.com/markis/ha-mqtt
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/creasty/defaults v1.11.1
@@ -12,6 +12,6 @@ require (
 require (
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/rs/xid v1.4.0 // indirect
-	golang.org/x/net v0.55.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 )

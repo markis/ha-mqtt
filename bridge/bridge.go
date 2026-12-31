@@ -73,8 +73,10 @@ type Options struct {
 }
 
 // QoSLevel returns a pointer to level, for Options.QoS.
+//
+//go:fix inline
 func QoSLevel(level byte) *byte {
-	return &level
+	return new(level)
 }
 
 // Bridge publishes state, attributes and discovery messages and keeps the

@@ -241,7 +241,7 @@ func TestHandBuiltConfigEnablesHomeAssistant(t *testing.T) {
 }
 
 func TestSetDefaultsKeepsDisabledHomeAssistant(t *testing.T) {
-	haConfig := &MQTTConfig{HomeAssistant: HomeAssistantConfig{Enabled: Bool(false)}}
+	haConfig := &MQTTConfig{HomeAssistant: HomeAssistantConfig{Enabled: new(false)}}
 	haConfig.SetDefaults(testBaseTopic)
 
 	if haConfig.HomeAssistant.IsEnabled() {

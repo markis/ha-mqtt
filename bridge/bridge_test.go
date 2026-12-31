@@ -168,7 +168,7 @@ func newTestBridge(t *testing.T, client *fakeClient, opts Options) *Bridge {
 	if opts.MQTT.BaseTopic == "" {
 		opts.MQTT.BaseTopic = testBaseTopic
 	}
-	opts.MQTT.HomeAssistant.Enabled = config.Bool(true)
+	opts.MQTT.HomeAssistant.Enabled = new(true)
 	opts.Logger = slog.New(slog.DiscardHandler)
 
 	bridge, err := NewWithClient(client, opts)
@@ -217,7 +217,7 @@ func TestNewRejectsInvalidQoS(t *testing.T) {
 		t.Run(strconv.Itoa(int(qos)), func(t *testing.T) {
 			_, err := NewWithClient(newFakeClient(), Options{
 				MQTT: config.MQTTConfig{BaseTopic: testBaseTopic},
-				QoS:  QoSLevel(qos),
+				QoS:  new(qos),
 			})
 			if !errors.Is(err, ErrInvalidQoS) {
 				t.Fatalf("NewWithClient() error = %v, want %v", err, ErrInvalidQoS)
@@ -326,7 +326,7 @@ func TestStartDoesNotDuplicateConnectWork(t *testing.T) {
 func TestStartSkipsSubscriptionWhenHomeAssistantDisabled(t *testing.T) {
 	client := newFakeClient()
 	bridge := newTestBridge(t, client, Options{})
-	bridge.mqttConfig.HomeAssistant.Enabled = config.Bool(false)
+	bridge.mqttConfig.HomeAssistant.Enabled = new(false)
 
 	if err := bridge.Start(); err != nil {
 		t.Fatalf("Start() failed: %v", err)

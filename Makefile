@@ -27,7 +27,7 @@ lint: ## Lint code with strict rules
 lint-fix: ## Lint code and auto-fix issues
 	golangci-lint run --fix
 
-install-tools: ## Install development tools pinned by mise.toml
+install-tools: ## Install development tools pinned by .config/mise.toml
 	mise install
 
 check-all: fmt lint test ## Run all quality checks

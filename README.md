@@ -203,7 +203,7 @@ var ErrConfigNotFound = haconfig.ErrConfigNotFound
 
 ```bash
 make test          # go test -race -v ./... (includes in-process broker integration tests)
-make lint          # golangci-lint run (pinned by mise.toml)
+make lint          # golangci-lint run (pinned by .config/mise.toml)
 make fmt           # golangci-lint fmt
 make check-all     # fmt + lint + test
 ```

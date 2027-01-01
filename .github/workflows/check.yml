@@ -1,0 +1,20 @@
+---
+name: "check"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the steps in .config/hk.pkl (golangci-lint, go test -race) with the
+  # tools pinned in .config/mise.toml. Status check: "check / hk".
+  check:
+    uses: markis/.github/.github/workflows/hk-check.yml@4e3fbf232cbd89ec530cd59bfa108fc4e322013e # v1.0.0
+

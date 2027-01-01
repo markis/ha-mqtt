@@ -37,14 +37,14 @@ belongs in the applications, not here.
 make build                    # go build ./...
 make test                     # go test -v ./...
 make test-coverage            # coverage.out + coverage.html
-make lint                     # golangci-lint run (pinned by mise.toml)
+make lint                     # golangci-lint run (pinned by .config/mise.toml)
 make lint-fix                 # golangci-lint run --fix
 make fmt                      # golangci-lint fmt (gofumpt + goimports)
 make check-all                # fmt + lint + test
 go test -run TestBuilder ./discovery  # single test
 ```
 
-Tool versions are pinned in `mise.toml`; `make install-tools` (or `mise
+Tool versions are pinned in `.config/mise.toml`; `make install-tools` (or `mise
 install`) matches CI, which uses `jdx/mise-action`.
 
 ## Code Style and Conventions
@@ -96,5 +96,7 @@ Both applications consume this library. When changing an exported API:
 
 - Main branch: `main`
 - Feature branches from `main`; clear, descriptive commit messages.
-- CI (`.github/workflows/go.yml`) runs tests and golangci-lint on every push
-  and pull request.
+- CI (`.github/workflows/check.yml`) runs the `.config/hk.pkl` steps
+  (golangci-lint, `go test -race`) through the shared markis/.github
+  hk-check workflow on every push and pull request. Run `hk check --all`
+  locally for the same result.

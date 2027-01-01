@@ -16,5 +16,5 @@ jobs:
   # Runs the steps in .config/hk.pkl (golangci-lint, go test -race) with the
   # tools pinned in .config/mise.toml. Status check: "check / hk".
   check:
-    uses: markis/.github/.github/workflows/hk-check.yml@4e3fbf232cbd89ec530cd59bfa108fc4e322013e # v1.0.0
+    uses: markis/.github/.github/workflows/hk-check.yml@91bb493c3a5dc4b4cbcdf9799ee0e1bb54d18a3e # v1.2.0
 

@@ -1,8 +1,8 @@
 /// hk config: the pre-commit hook, `hk check` and CI (markis/.github
 /// hk-check.yml) all run these steps, with tool versions pinned in
 /// .config/mise.toml. See https://hk.jdx.dev.
-amends "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Config.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Builtins.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Builtins.pkl"
 
 local linters = new Mapping {
   // `run` also reports formatting problems (see formatters in .golangci.yml).

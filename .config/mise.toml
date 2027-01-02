@@ -4,8 +4,11 @@
 # exactly these versions with jdx/mise-action and runs the steps in
 # .config/hk.pkl, so the pre-commit hook, `hk check` and CI agree. Bump
 # versions here only; Renovate's mise manager opens the bump PRs.
+# hk 2.20.0 is signed from main; mise >= 2027.1.1 verifies that identity.
+min_version = "2027.1.1"
+
 [tools]
 # Keep in sync with the `go` directive in go.mod.
 go = "1.27.5"
 golangci-lint = "2.16.0"
-hk = "2.19.0"
+hk = "2.20.0"
